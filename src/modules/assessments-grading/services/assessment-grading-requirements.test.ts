@@ -9,6 +9,7 @@ import {
 import { gradeSubmissionDtoSchema } from '../dto/grade-submission.dto';
 import { GradingService } from './grading.service';
 import { SubmissionModel } from '../../../models/submission.model';
+import '../../../common/factories/notification.factory.test';
 
 /**
  * Spider Math Educational Platform (v2.2)
