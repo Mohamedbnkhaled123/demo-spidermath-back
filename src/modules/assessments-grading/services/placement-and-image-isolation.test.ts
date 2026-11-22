@@ -13,6 +13,10 @@ import { AssessmentsService } from './assessments.service';
 import { CloudinarySignedUploadAdapter } from '../adapters/cloudinary-signed-upload.adapter';
 import { directRegisterStudentDtoSchema } from '../../auth/dto/direct-register.dto';
 import { completeProfileDtoSchema } from '../../auth/dto/complete-profile.dto';
+import {
+  toSanitizedStudentQuestionDto,
+  toSolutionImageResponseDto
+} from '../dto/assessment-response.dto';
 
 async function runSuite(): Promise<void> {
   console.log('Running Placement Input/Essay, Half-Point Grading, and Image Isolation Suite...\n');
@@ -271,17 +275,20 @@ async function runSuite(): Promise<void> {
     assert.equal(feedback.finalTotalScore, 1.5);
     assert.equal(feedback.questionsReview.length, 2);
 
-    const revQ8 = feedback.questionsReview[0];
-    const revQ9 = feedback.questionsReview[1];
+    const revQ8 = feedback.questionsReview[0]!;
+    const revQ9 = feedback.questionsReview[1]!;
 
-    assert.equal(revQ8.awardedPoints, 1);
-    assert.equal(revQ9.awardedPoints, 0.5, 'Student feedback must preserve exact 0.5 half point on Question 9');
+    assert.equal(revQ8.pointsEarned, 1);
+    assert.equal(revQ9.pointsEarned, 0.5, 'Student feedback must preserve exact 0.5 half point on Question 9');
+    assert.equal(revQ8.selectedOptionIndex, null);
+    assert.equal(revQ8.studentTextAnswer, '');
+    assert.equal(revQ8.studentSolutionImages[0]!.rotationDeg, 0);
 
     assert.equal(revQ8.studentSolutionImages.length, 1, 'Question 8 must only contain Question 8 image');
-    assert.equal(revQ8.studentSolutionImages[0].imageUrl, 'https://cdn.example.com/q8_solution.webp');
+    assert.equal(revQ8.studentSolutionImages[0]!.imageUrl, 'https://cdn.example.com/q8_solution.webp');
 
     assert.equal(revQ9.studentSolutionImages.length, 1, 'Question 9 must NOT show Question 8 image alongside Question 9');
-    assert.equal(revQ9.studentSolutionImages[0].imageUrl, 'https://cdn.example.com/q9_solution.webp');
+    assert.equal(revQ9.studentSolutionImages[0]!.imageUrl, 'https://cdn.example.com/q9_solution.webp');
   } finally {
     (SubmissionModel as any).findById = origSubFindById;
     (AssessmentModel as any).findById = origAssFindById;
@@ -381,6 +388,56 @@ async function runSuite(): Promise<void> {
   assert.equal(compDtoCheck.success, true, 'completeProfileDtoSchema must accept valid placementAttemptId');
 
   console.log('[PASS] Test 4 Passed: Placement claim, ownership enforcement, and auth DTO linking verified.\n');
+
+  // =========================================================================
+  // 5. Canonical Student Question & Solution Image DTO Normalization
+  // =========================================================================
+  console.log('--- Test 5: Canonical Student Question & Solution Image DTO Normalization ---');
+
+  const rawQId = new Types.ObjectId();
+  const sanitizedDto = toSanitizedStudentQuestionDto(
+    {
+      _id: rawQId,
+      question_type: 'MCQ',
+      question_text: 'Solve x + 2 = 5',
+      question_image_url: 'https://res.cloudinary.com/demo/image/upload/q1.webp',
+      options: ['2', '3', '4', '5'],
+      correct_option_index: 1,
+      accepted_answers: ['3'],
+      model_answer_text: 'x = 3',
+      youtube_solution_url: 'https://youtu.be/secret',
+      points: 2,
+      module_index: 2
+    },
+    0,
+    true
+  );
+
+  assert.equal(sanitizedDto.id, rawQId.toString());
+  assert.equal(sanitizedDto.order, 1);
+  assert.equal(sanitizedDto.type, 'MCQ');
+  assert.equal(sanitizedDto.textAr, 'Solve x + 2 = 5');
+  assert.equal(sanitizedDto.questionImageUrl, 'https://res.cloudinary.com/demo/image/upload/q1.webp');
+  assert.deepEqual(sanitizedDto.options, ['2', '3', '4', '5']);
+  assert.equal(sanitizedDto.points, 2);
+  assert.equal(sanitizedDto.moduleIndex, 2);
+  assert.equal(sanitizedDto.requiresDesmos, true);
+  assert.equal('correct_option_index' in sanitizedDto, false, 'Must strip correct_option_index');
+  assert.equal('correctOptionIndex' in sanitizedDto, false, 'Must strip correctOptionIndex');
+  assert.equal('accepted_answers' in sanitizedDto, false, 'Must strip accepted_answers');
+  assert.equal('model_answer_text' in sanitizedDto, false, 'Must strip model_answer_text');
+  assert.equal('youtube_solution_url' in sanitizedDto, false, 'Must strip youtube_solution_url');
+
+  const solImgDto = toSolutionImageResponseDto(
+    { question_id: rawQId, image_url: 'https://cdn.example.com/sol.webp', rotation_deg: 90, size_kb: 42 }
+  );
+  assert.equal(solImgDto.questionId, rawQId.toString());
+  assert.equal(solImgDto.imageUrl, 'https://cdn.example.com/sol.webp');
+  assert.equal(solImgDto.rotationDeg, 90);
+  assert.equal(solImgDto.sizeKb, 42);
+  assert.equal('rotation' in solImgDto, false, 'Must strictly use rotationDeg, never rotation');
+
+  console.log('[PASS] Test 5 Passed: Canonical Student Question & Solution Image DTO contracts verified.\n');
 }
 
 runSuite().catch((err) => {

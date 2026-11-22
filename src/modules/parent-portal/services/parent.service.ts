@@ -226,7 +226,7 @@ export class ParentService {
                 questionId: q._id.toString(),
                 questionOrder: idx + 1,
                 questionPromptText: q.question_text || `السؤال رقم ${idx + 1}`,
-                studentAnswerText: selectedText,
+                studentTextAnswer: selectedText,
                 correctAnswerText: correctText,
                 errorNote: `إجابة الطالب: "${selectedText}" — الإجابة الصحيحة: "${correctText}"`,
                 youtubeSolutionUrl: q.youtube_solution_url || null
@@ -242,7 +242,7 @@ export class ParentService {
             questionId: m.question_id ? m.question_id.toString() : null,
             questionOrder: q ? questions.findIndex((x: any) => x._id.toString() === m.question_id.toString()) + 1 : (questions.length + mIdx + 1),
             questionPromptText: q ? q.question_text : 'ملاحظة تصحيح المعلمة',
-            studentAnswerText: '',
+            studentTextAnswer: '',
             correctAnswerText: '',
             errorNote: m.error_note,
             youtubeSolutionUrl: m.youtube_solution_url || (q ? q.youtube_solution_url : null)

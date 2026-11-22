@@ -31,6 +31,13 @@ import {
 import { CreateAssessmentDto } from '../dto/assessment-create.dto';
 import { UpdateAssessmentDto } from '../dto/assessment-update.dto';
 import { SubmissionSyncDto } from '../dto/submission-sync.dto';
+import {
+  IQuestionMistakeResponseDto,
+  IQuestionReviewResponseDto,
+  ISolutionImageResponseDto,
+  toSanitizedStudentQuestionDto,
+  toSolutionImageResponseDto
+} from '../dto/assessment-response.dto';
 import { QuestionGraderFactory } from '../factories/question-grader.factory';
 import { MonotonicTimingAuditStrategy } from '../strategies/monotonic-timing-audit.strategy';
 import { QuizPassedXpStrategy } from '../strategies/xp-calculation.strategy';
@@ -703,13 +710,23 @@ export class AssessmentsService {
       });
     }
 
-    // Zero Answer Leakage Projection
+    // Zero Answer Leakage Projection + Canonical Student DTO Normalization
     const sanitizedAssessment = await AssessmentModel.findById(assessmentId)
       .select('-questions.correct_option_index -questions.accepted_answers -questions.model_answer_text -questions.youtube_solution_url')
       .lean();
 
+    const requiresDesmos = sanitizedAssessment?.graph_calculator === 'DESMOS';
+    const normalizedAssessment = sanitizedAssessment
+      ? {
+          ...sanitizedAssessment,
+          questions: (sanitizedAssessment.questions || []).map((q: any, idx: number) =>
+            toSanitizedStudentQuestionDto(q, idx, requiresDesmos)
+          )
+        }
+      : sanitizedAssessment;
+
     return {
-      assessment: (sanitizedAssessment as unknown) as Partial<IAssessmentDocument>,
+      assessment: (normalizedAssessment as unknown) as Partial<IAssessmentDocument>,
       idempotencyKey: submission.idempotency_key,
       attemptNumber: submission.attempt_number,
       serverStartedAt: submission.server_started_at || serverStartedAt
@@ -1363,7 +1380,7 @@ export class AssessmentsService {
       (submission.essay_answers || []).map((ans: any) => [ans.question_id.toString(), ans])
     );
 
-    const mistakeCases: any[] = [];
+    const mistakeCases: IQuestionMistakeResponseDto[] = [];
 
     // 1. Check all MCQ and INPUT_TEXT questions for mistakes or unanswered
     questions.forEach((q: any, idx: number) => {
@@ -1385,7 +1402,7 @@ export class AssessmentsService {
             questionOrder: idx + 1,
             questionPromptText: q.question_text || `السؤال رقم ${idx + 1}`,
             questionImageUrl: q.question_image_url || null,
-            studentAnswerText: selectedText,
+            studentTextAnswer: selectedText,
             correctAnswerText: correctText,
             errorNote: `إجابة غير صحيحة. الإجابة الصحيحة هي: "${correctText}"`,
             youtubeSolutionUrl: q.youtube_solution_url || null
@@ -1406,7 +1423,7 @@ export class AssessmentsService {
             questionOrder: idx + 1,
             questionPromptText: q.question_text || `السؤال رقم ${idx + 1}`,
             questionImageUrl: q.question_image_url || null,
-            studentAnswerText: studentTyped,
+            studentTextAnswer: studentTyped,
             correctAnswerText: acceptedText,
             errorNote: `إجابة غير صحيحة. الإجابات المقبولة هي: "${acceptedText}"`,
             youtubeSolutionUrl: q.youtube_solution_url || null
@@ -1423,7 +1440,7 @@ export class AssessmentsService {
         questionOrder: q ? questions.findIndex((x: any) => x._id.toString() === c.question_id.toString()) + 1 : (c.question_order || questions.length + cIdx + 1),
         questionPromptText: q ? q.question_text : (c.question_prompt_text || 'ملاحظة تصحيح مسألة مقالية'),
         questionImageUrl: q ? (q.question_image_url || null) : null,
-        studentAnswerText: '',
+        studentTextAnswer: '',
         correctAnswerText: '',
         errorNote: c.error_note,
         youtubeSolutionUrl: c.youtube_solution_url || (q ? q.youtube_solution_url : null)
@@ -1431,7 +1448,7 @@ export class AssessmentsService {
     });
 
     // 3. Build full review of ALL questions (correct and incorrect) for student review
-    const questionsReview: any[] = [];
+    const questionsReview: IQuestionReviewResponseDto[] = [];
     const totalEssayQuestions = questions.filter(
       (x: any) => x.question_type === 'ESSAY_PHOTO' || x.question_type === 'ESSAY'
     ).length;
@@ -1453,25 +1470,25 @@ export class AssessmentsService {
       }
 
       let isCorrect: boolean | undefined = undefined;
-      let awardedPoints: number | undefined = undefined;
+      let pointsEarned: number | undefined = undefined;
 
       if (isMcq) {
         isCorrect = mcqAns ? !!mcqAns.is_correct : false;
-        awardedPoints = isCorrect ? (Number(q.points) || 1) : 0;
+        pointsEarned = isCorrect ? (Number(q.points) || 1) : 0;
       } else if (isInputText) {
         isCorrect = textAns ? !!textAns.is_correct : false;
-        awardedPoints = isCorrect ? (Number(q.points) || 1) : 0;
+        pointsEarned = isCorrect ? (Number(q.points) || 1) : 0;
       } else if (isEssay) {
         if (essayAns) {
-          awardedPoints = Math.round((Number(essayAns.points_earned) || 0) * 100) / 100;
-          isCorrect = awardedPoints > 0;
+          pointsEarned = Math.round((Number(essayAns.points_earned) || 0) * 100) / 100;
+          isCorrect = pointsEarned > 0;
         } else if (isPublished && submission.essay_manual_score !== undefined && submission.essay_manual_score !== null) {
           if (totalEssayQuestions === 1) {
-            awardedPoints = Math.round((Number(submission.essay_manual_score) || 0) * 100) / 100;
-            isCorrect = awardedPoints > 0;
+            pointsEarned = Math.round((Number(submission.essay_manual_score) || 0) * 100) / 100;
+            isCorrect = pointsEarned > 0;
           } else if (totalEssayQuestions > 1) {
-            awardedPoints = Math.round((Number(submission.essay_manual_score) / totalEssayQuestions) * 100) / 100;
-            isCorrect = awardedPoints > 0;
+            pointsEarned = Math.round((Number(submission.essay_manual_score) / totalEssayQuestions) * 100) / 100;
+            isCorrect = pointsEarned > 0;
           }
         }
       }
@@ -1499,19 +1516,14 @@ export class AssessmentsService {
         (c: any) => c.question_id && c.question_id.toString() === qIdStr
       );
 
-      const questionSolutionImages = (submission.uploaded_solution_imgs || [])
+      const questionSolutionImages: ISolutionImageResponseDto[] = (submission.uploaded_solution_imgs || [])
         .filter((img: any) => {
           if (img.question_id) {
             return img.question_id.toString() === qIdStr;
           }
           return !hasAnyTaggedUploadedImg && totalEssayQuestions === 1 && isEssay;
         })
-        .map((img: any) => ({
-          questionId: img.question_id ? img.question_id.toString() : qIdStr,
-          imageUrl: img.image_url,
-          rotationDeg: img.rotation_deg || 0,
-          sizeKb: img.size_kb
-        }));
+        .map((img: any) => toSolutionImageResponseDto(img, qIdStr));
 
       questionsReview.push({
         questionId: qIdStr,
@@ -1520,13 +1532,13 @@ export class AssessmentsService {
         questionText: q.question_text || `السؤال رقم ${idx + 1}`,
         questionImageUrl: q.question_image_url || null,
         options: q.options || [],
-        studentSelectedOptionIndex: selectedIdx,
-        studentAnswerText: selectedText,
+        selectedOptionIndex: selectedIdx,
+        studentTextAnswer: selectedText,
         correctOptionIndex: isPublished ? q.correct_option_index : undefined,
         correctAnswerText: correctText,
         isCorrect,
         points: Number(q.points) || 1,
-        awardedPoints,
+        pointsEarned,
         youtubeSolutionUrl: isPublished ? (q.youtube_solution_url || customNote?.youtube_solution_url || null) : null,
         teacherNote: customNote ? customNote.error_note : (essayAns?.teacher_note || null),
         acceptedAnswers: isPublished && isInputText ? (q.accepted_answers || []) : undefined,
@@ -1534,12 +1546,9 @@ export class AssessmentsService {
       });
     });
 
-    const essaySolutionImages = (submission.uploaded_solution_imgs || []).map((img: any) => ({
-      questionId: img.question_id ? img.question_id.toString() : undefined,
-      imageUrl: img.image_url,
-      rotationDeg: img.rotation_deg || 0,
-      sizeKb: img.size_kb
-    }));
+    const essaySolutionImages: ISolutionImageResponseDto[] = (submission.uploaded_solution_imgs || []).map((img: any) =>
+      toSolutionImageResponseDto(img)
+    );
 
     const completedAttemptsCount = assessment
       ? await SubmissionModel.countDocuments({
