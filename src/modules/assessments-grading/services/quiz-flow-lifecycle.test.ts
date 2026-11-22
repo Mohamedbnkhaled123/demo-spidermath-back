@@ -7,7 +7,7 @@ import { GamificationLogModel } from '../../../models/gamification-log.model';
 import { NotificationModel } from '../../../models/notification.model';
 import { QuestionGraderFactory } from '../factories/question-grader.factory';
 import { GradingService } from './grading.service';
-import { mapStudentSubmissionSummary } from './assessments.service';
+import { mapStudentSubmissionSummary, resolveExpiredSubmissionUpdate } from './assessments.service';
 
 const CELEBRATION_PHRASES_BELOW_70 = [
   'الغلط مش فشل، الغلط أول خطوة للدرجة الكاملة',
@@ -470,6 +470,80 @@ async function runQuizFlowLifecycleTests(): Promise<void> {
   assert.equal(publishedMapped.titleEn, 'Algebra Quiz');
   assert.equal(publishedMapped.unitTitleEn, 'Unit 1');
   console.log('[PASS] Phase 8 Passed: Bilingual strict isolation verified for pending & published submissions.');
+
+  // ===========================================================================
+  // Phase 9: IN_PROGRESS State Integrity & Expiration Rules
+  // ===========================================================================
+  console.log('\n--- Phase 9: IN_PROGRESS State Integrity & Expiration Rules ---');
+  const inProgressMapped = mapStudentSubmissionSummary({
+    _id: new Types.ObjectId(),
+    sync_queue_status: 'IN_PROGRESS',
+    result_visibility: 'HIDDEN_PENDING_TEACHER',
+    createdAt: new Date(),
+    assessment_id: {
+      _id: new Types.ObjectId(),
+      title_ar: 'اختبار قيد الحل',
+      title_en: 'Active Exam',
+      total_points: 18,
+      max_attempts: 1
+    },
+    unit_package_id: null
+  });
+  assert.equal(inProgressMapped.status, 'IN_PROGRESS', 'IN_PROGRESS stub must NOT be disguised as PENDING_REVIEW');
+  assert.equal(inProgressMapped.isInProgress, true);
+  assert.equal(inProgressMapped.isPending, false);
+  assert.equal(inProgressMapped.score, null);
+  assert.equal(inProgressMapped.feedbackUrl, '');
+
+  const nowDate = new Date('2026-11-22T22:00:00.000Z');
+  const activeNotExpired = resolveExpiredSubmissionUpdate(
+    { sync_queue_status: 'IN_PROGRESS', server_started_at: new Date('2026-11-22T21:50:00.000Z') },
+    { time_limit_minutes: 30, has_essay_questions: false, requires_teacher_review: false, questions: [] },
+    nowDate
+  );
+  assert.equal(activeNotExpired, null, 'Active attempt within timer must stay IN_PROGRESS');
+
+  const expiredMcqOnly = resolveExpiredSubmissionUpdate(
+    { sync_queue_status: 'IN_PROGRESS', server_started_at: new Date('2026-11-22T21:00:00.000Z') },
+    { time_limit_minutes: 30, has_essay_questions: false, requires_teacher_review: false, questions: [] },
+    nowDate
+  );
+  assert.ok(expiredMcqOnly, 'Expired attempt must produce finalized update');
+  assert.equal(expiredMcqOnly?.sync_queue_status, 'SYNCED_ONLINE');
+  assert.equal(expiredMcqOnly?.result_visibility, 'PUBLISHED_TO_STUDENT_AND_PARENT');
+
+  const expiredWithEssay = resolveExpiredSubmissionUpdate(
+    { sync_queue_status: 'IN_PROGRESS', server_started_at: new Date('2026-11-22T21:00:00.000Z') },
+    { time_limit_minutes: 30, has_essay_questions: true, requires_teacher_review: false, questions: [{ question_type: 'ESSAY_PHOTO' }] },
+    nowDate
+  );
+  assert.equal(expiredWithEssay?.sync_queue_status, 'SYNCED_ONLINE');
+  assert.equal(expiredWithEssay?.result_visibility, 'HIDDEN_PENDING_TEACHER');
+
+  // Verify GradingService rejects active non-expired IN_PROGRESS submission
+  const activeStubDoc: any = {
+    _id: new Types.ObjectId(),
+    assessment_id: assessmentDoc._id,
+    student_id: studentId,
+    sync_queue_status: 'IN_PROGRESS',
+    result_visibility: 'HIDDEN_PENDING_TEACHER',
+    server_started_at: new Date(),
+    save: async function() { return this; }
+  };
+  const origSubFind2 = (SubmissionModel as any).findById;
+  const origAsmFind2 = (AssessmentModel as any).findById;
+  (SubmissionModel as any).findById = async () => activeStubDoc;
+  (AssessmentModel as any).findById = async () => assessmentDoc;
+  try {
+    await assert.rejects(
+      () => gradingService.approveSubmission('admin_user_42', activeStubDoc._id.toString()),
+      /قيد الحل/
+    );
+  } finally {
+    (SubmissionModel as any).findById = origSubFind2;
+    (AssessmentModel as any).findById = origAsmFind2;
+  }
+  console.log('[PASS] Phase 9 Passed: IN_PROGRESS isolation, expiration finalization, and approval guard verified.');
 
   console.log('\n================================================================');
   console.log('[PASS] COMPLETE QUIZ FLOW LIFECYCLE AUTOMATED TEST SUITE PASSED! [PASS]');

@@ -1,4 +1,4 @@
-import { Types } from 'mongoose';
+import mongoose, { Types } from 'mongoose';
 import { SubmissionModel, ISubmissionDocument, IEssayAnswer } from '../../../models/submission.model';
 import { AssessmentModel, IAssessmentDocument } from '../../../models/assessment.model';
 import { UserModel, IUserDocument } from '../../../models/user.model';
@@ -11,6 +11,7 @@ import { ROLES } from '../../../common/constants/roles.constant';
 import { GradeSubmissionDto } from '../dto/grade-submission.dto';
 import { validateAndNormalizeYouTubeUrl } from '../utils/youtube-url.util';
 import { HomeworkGradedXpStrategy, QuizPassedXpStrategy } from '../strategies/xp-calculation.strategy';
+import { resolveExpiredSubmissionUpdate } from './assessments.service';
 
 export interface IPendingSubmissionsQuery {
   assessmentId?: string;
@@ -58,10 +59,47 @@ function expandCountryFilterVariants(raw: string): string[] {
 
 export class GradingService {
   /**
+   * Lazily finalizes expired IN_PROGRESS attempts before reading admin stats/lists
+   * so zombie attempts past their time limit transition accurately to PENDING or PUBLISHED.
+   */
+  private async finalizeExpiredInProgressSubmissions(): Promise<void> {
+    if (mongoose.connection.readyState !== 1) {
+      return;
+    }
+    try {
+      const activeStubs = await SubmissionModel.find({
+        sync_queue_status: 'IN_PROGRESS',
+        server_started_at: { $exists: true }
+      })
+        .populate('assessment_id', 'time_limit_minutes has_essay_questions requires_teacher_review questions')
+        .limit(200)
+        .lean();
+
+      if (!activeStubs || activeStubs.length === 0) return;
+
+      const now = new Date();
+      const updates: Promise<unknown>[] = [];
+      for (const sub of activeStubs as any[]) {
+        const expiredUpdate = resolveExpiredSubmissionUpdate(sub, sub.assessment_id, now);
+        if (expiredUpdate) {
+          updates.push(SubmissionModel.updateOne({ _id: sub._id }, { $set: expiredUpdate }));
+        }
+      }
+      if (updates.length > 0) {
+        await Promise.all(updates);
+      }
+    } catch {
+      // Non-fatal: never block admin log loading
+    }
+  }
+
+  /**
    * Lists all submissions with comprehensive filtering (GET /api/v1/admin/submissions).
    * Supports filtering by assessment, curriculum, country, international division, grade, term, status, search, and returns analytics.
    */
   async getAllSubmissions(query: IAllSubmissionsQuery) {
+    await this.finalizeExpiredInProgressSubmissions();
+
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(500, Math.max(1, Number(query.limit) || 200));
     const skip = (page - 1) * limit;
@@ -232,6 +270,22 @@ export class GradingService {
     const assessment = await AssessmentModel.findById(submission.assessment_id);
     if (!assessment) {
       throw new AppError('Associated assessment not found', 404, ERROR_CODES.ASSESSMENT_NOT_FOUND_404);
+    }
+
+    if (submission.sync_queue_status === 'IN_PROGRESS') {
+      const expiredUpdate = resolveExpiredSubmissionUpdate(submission, assessment, new Date());
+      if (expiredUpdate) {
+        submission.sync_queue_status = expiredUpdate.sync_queue_status;
+        submission.server_received_at = expiredUpdate.server_received_at;
+        submission.client_submitted_at = expiredUpdate.client_submitted_at;
+        submission.elapsed_time_sec = expiredUpdate.elapsed_time_sec;
+      } else {
+        throw new AppError(
+          'لا يمكن تصحيح محاولة ما زالت قيد الحل ولم يسلّمها الطالب بعد.',
+          400,
+          ERROR_CODES.BAD_REQUEST_400
+        );
+      }
     }
 
     const student = await UserModel.findById(submission.student_id);
@@ -440,6 +494,22 @@ export class GradingService {
     const assessment = await AssessmentModel.findById(submission.assessment_id);
     if (!assessment) {
       throw new AppError('Associated assessment not found', 404, ERROR_CODES.ASSESSMENT_NOT_FOUND_404);
+    }
+
+    if (submission.sync_queue_status === 'IN_PROGRESS') {
+      const expiredUpdate = resolveExpiredSubmissionUpdate(submission, assessment, new Date());
+      if (expiredUpdate) {
+        submission.sync_queue_status = expiredUpdate.sync_queue_status;
+        submission.server_received_at = expiredUpdate.server_received_at;
+        submission.client_submitted_at = expiredUpdate.client_submitted_at;
+        submission.elapsed_time_sec = expiredUpdate.elapsed_time_sec;
+      } else {
+        throw new AppError(
+          'لا يمكن تصحيح محاولة ما زالت قيد الحل ولم يسلّمها الطالب بعد.',
+          400,
+          ERROR_CODES.BAD_REQUEST_400
+        );
+      }
     }
 
     const student = await UserModel.findById(submission.student_id);

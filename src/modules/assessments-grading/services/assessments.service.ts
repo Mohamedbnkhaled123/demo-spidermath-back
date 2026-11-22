@@ -73,21 +73,71 @@ export function resolveSafeEnglishTitle(
 }
 
 /**
+ * Computes the finalized update fields if an IN_PROGRESS submission has exceeded
+ * its assessment time limit (+ 120s grace period). Returns null if still active or already synced.
+ */
+export function resolveExpiredSubmissionUpdate(
+  sub: any,
+  assessment: any,
+  now: Date = new Date()
+): {
+  sync_queue_status: 'SYNCED_ONLINE';
+  server_received_at: Date;
+  client_submitted_at: Date;
+  elapsed_time_sec: number;
+  result_visibility: 'HIDDEN_PENDING_TEACHER' | 'PUBLISHED_TO_STUDENT_AND_PARENT';
+  graded_at: Date | null;
+} | null {
+  if (!sub || sub.sync_queue_status !== 'IN_PROGRESS' || !sub.server_started_at) {
+    return null;
+  }
+
+  const startedAt = new Date(sub.server_started_at);
+  if (Number.isNaN(startedAt.getTime())) {
+    return null;
+  }
+
+  const timeLimitSec = (Number(assessment?.time_limit_minutes) || 30) * 60 + 120;
+  const elapsedSec = (now.getTime() - startedAt.getTime()) / 1000;
+  if (elapsedSec <= timeLimitSec) {
+    return null;
+  }
+
+  const hasEssay =
+    Boolean(assessment?.has_essay_questions) ||
+    (Array.isArray(assessment?.questions) &&
+      assessment.questions.some(
+        (q: any) => q?.question_type === 'ESSAY_PHOTO' || q?.question_type === 'ESSAY'
+      ));
+  const requiresReview = hasEssay || Boolean(assessment?.requires_teacher_review);
+
+  return {
+    sync_queue_status: 'SYNCED_ONLINE',
+    server_received_at: now,
+    client_submitted_at: sub.client_submitted_at ? new Date(sub.client_submitted_at) : now,
+    elapsed_time_sec: timeLimitSec,
+    result_visibility: requiresReview ? 'HIDDEN_PENDING_TEACHER' : 'PUBLISHED_TO_STUDENT_AND_PARENT',
+    graded_at: requiresReview ? null : now
+  };
+}
+
+/**
  * Maps a populated Submission document into a strictly bilingual student summary DTO.
  */
 export function mapStudentSubmissionSummary(sub: any) {
   const assessment = sub.assessment_id;
   const unit = sub.unit_package_id;
   const totalPoints = assessment ? assessment.total_points : 0;
-  const isPublished = sub.result_visibility === 'PUBLISHED_TO_STUDENT_AND_PARENT';
-  const isPending = sub.result_visibility === 'HIDDEN_PENDING_TEACHER';
+  const isInProgress = sub.sync_queue_status === 'IN_PROGRESS';
+  const isPublished = !isInProgress && sub.result_visibility === 'PUBLISHED_TO_STUDENT_AND_PARENT';
+  const isPending = !isInProgress && sub.result_visibility === 'HIDDEN_PENDING_TEACHER';
   const score = isPublished ? (sub.final_total_score ?? 0) : null;
   const percentage = (totalPoints > 0 && isPublished)
     ? Math.round(((sub.final_total_score ?? 0) / totalPoints) * 100)
     : null;
 
-  let gradeLabelAr = isPending ? 'في انتظار التصحيح اليدوي' : 'قيد التصحيح';
-  let gradeLabelEn = isPending ? 'Pending Manual Review' : 'Grading in Progress';
+  let gradeLabelAr = isInProgress ? 'قيد الحل الآن' : (isPending ? 'في انتظار التصحيح اليدوي' : 'قيد التصحيح');
+  let gradeLabelEn = isInProgress ? 'In Progress' : (isPending ? 'Pending Manual Review' : 'Grading in Progress');
   if (isPublished) {
     const pct = percentage ?? 0;
     if (pct >= 85) {
@@ -116,8 +166,12 @@ export function mapStudentSubmissionSummary(sub: any) {
     ? resolveSafeEnglishTitle(unit.title_en, unit.title_ar, titleEn)
     : resolveSafeEnglishTitle(assessment?.title_en, assessment?.title_ar, 'Course Unit');
 
-  const gradedByAr = isPending ? 'في انتظار التصحيح اليدوي' : 'م/ هبة عبدالوهاب';
-  const gradedByEn = isPending ? 'Pending Manual Review' : 'Eng. Heba Abdelwahab';
+  const gradedByAr = isInProgress
+    ? 'لم يُسلّم بعد'
+    : (isPending ? 'في انتظار التصحيح اليدوي' : 'م/ هبة عبدالوهاب');
+  const gradedByEn = isInProgress
+    ? 'Not submitted yet'
+    : (isPending ? 'Pending Manual Review' : 'Eng. Heba Abdelwahab');
 
   return {
     id: sub._id.toString(),
@@ -134,7 +188,9 @@ export function mapStudentSubmissionSummary(sub: any) {
     percentage,
     gradeLabelAr,
     gradeLabelEn,
-    status: isPending ? 'PENDING_REVIEW' : (isPublished ? 'PUBLISHED' : sub.result_visibility),
+    status: isInProgress ? 'IN_PROGRESS' : (isPending ? 'PENDING_REVIEW' : (isPublished ? 'PUBLISHED' : sub.result_visibility)),
+    syncQueueStatus: sub.sync_queue_status || 'SYNCED_ONLINE',
+    isInProgress,
     isPending,
     gradedBy: gradedByAr,
     gradedByAr,
@@ -142,7 +198,7 @@ export function mapStudentSubmissionSummary(sub: any) {
     gradedDateAr: formattedDateAr,
     gradedDateEn: formattedDateEn,
     gradedAtIso: rawDate ? rawDate.toISOString() : undefined,
-    feedbackUrl: `/student/submissions/${sub._id}/feedback`
+    feedbackUrl: isInProgress ? '' : `/student/submissions/${sub._id}/feedback`
   };
 }
 
@@ -675,15 +731,16 @@ export class AssessmentsService {
       sync_queue_status: 'IN_PROGRESS'
     });
 
-    const timeLimitSec = (assessment.time_limit_minutes || 30) * 60 + 120; // 120s grace period
-
     if (submission) {
-      const elapsedSec = (now.getTime() - submission.server_started_at.getTime()) / 1000;
-      if (elapsedSec > timeLimitSec) {
-        // Expired in-progress attempt -> finalize to SYNCED_ONLINE
-        submission.sync_queue_status = 'SYNCED_ONLINE';
-        submission.server_received_at = now;
-        submission.elapsed_time_sec = timeLimitSec;
+      const expiredUpdate = resolveExpiredSubmissionUpdate(submission, assessment, now);
+      if (expiredUpdate) {
+        // Expired in-progress attempt -> finalize cleanly with accurate result_visibility
+        submission.sync_queue_status = expiredUpdate.sync_queue_status;
+        submission.server_received_at = expiredUpdate.server_received_at;
+        submission.client_submitted_at = expiredUpdate.client_submitted_at;
+        submission.elapsed_time_sec = expiredUpdate.elapsed_time_sec;
+        submission.result_visibility = expiredUpdate.result_visibility;
+        submission.graded_at = expiredUpdate.graded_at ?? undefined;
         await submission.save();
         submission = null;
       }
@@ -1361,6 +1418,28 @@ export class AssessmentsService {
 
     const assessment = submission.assessment_id;
     const unitPackage = submission.unit_package_id;
+
+    // If the submission is still IN_PROGRESS, finalize it if expired; otherwise block student feedback view until submitted
+    if (submission.sync_queue_status === 'IN_PROGRESS') {
+      const expiredUpdate = resolveExpiredSubmissionUpdate(submission, assessment, new Date());
+      if (expiredUpdate) {
+        Object.assign(submission, expiredUpdate);
+        try {
+          if (typeof submission.save === 'function') {
+            await submission.save();
+          }
+        } catch {
+          // Non-fatal fallback
+        }
+      } else if (userRole !== ROLES.SUPER_ADMIN) {
+        throw new AppError(
+          'هذه المحاولة ما زالت قيد الحل. يرجى استكمال الاختبار وتسليمه أولاً.',
+          400,
+          ERROR_CODES.BAD_REQUEST_400
+        );
+      }
+    }
+
     const totalPoints = assessment ? assessment.total_points : 0;
     const isPublished = submission.result_visibility === 'PUBLISHED_TO_STUDENT_AND_PARENT';
     const scorePercentage = (totalPoints > 0 && isPublished) ? Math.round((submission.final_total_score / totalPoints) * 100) : null;
@@ -1399,55 +1478,57 @@ export class AssessmentsService {
 
     const mistakeCases: IQuestionMistakeResponseDto[] = [];
 
-    // 1. Check all MCQ and INPUT_TEXT questions for mistakes or unanswered
-    questions.forEach((q: any, idx: number) => {
-      if (q.question_type === 'MCQ') {
-        const studentAns: any = mcqAnswersMap.get(q._id.toString());
-        const isCorrect = studentAns ? studentAns.is_correct : false;
+    // 1. Check all MCQ and INPUT_TEXT questions for mistakes or unanswered (only once published to prevent answer-key leakage)
+    if (isPublished) {
+      questions.forEach((q: any, idx: number) => {
+        if (q.question_type === 'MCQ') {
+          const studentAns: any = mcqAnswersMap.get(q._id.toString());
+          const isCorrect = studentAns ? studentAns.is_correct : false;
 
-        if (!isCorrect) {
-          const selectedIdx = studentAns ? studentAns.selected_option_index : null;
-          const selectedText = selectedIdx !== null && selectedIdx !== undefined && q.options[selectedIdx]
-            ? q.options[selectedIdx]
-            : 'لم تتم الإجابة';
-          const correctText = q.correct_option_index !== undefined && q.options[q.correct_option_index]
-            ? q.options[q.correct_option_index]
-            : '';
+          if (!isCorrect) {
+            const selectedIdx = studentAns ? studentAns.selected_option_index : null;
+            const selectedText = selectedIdx !== null && selectedIdx !== undefined && q.options[selectedIdx]
+              ? q.options[selectedIdx]
+              : 'لم تتم الإجابة';
+            const correctText = q.correct_option_index !== undefined && q.options[q.correct_option_index]
+              ? q.options[q.correct_option_index]
+              : '';
 
-          mistakeCases.push({
-            questionId: q._id.toString(),
-            questionOrder: idx + 1,
-            questionPromptText: q.question_text || `السؤال رقم ${idx + 1}`,
-            questionImageUrl: q.question_image_url || null,
-            studentTextAnswer: selectedText,
-            correctAnswerText: correctText,
-            errorNote: `إجابة غير صحيحة. الإجابة الصحيحة هي: "${correctText}"`,
-            youtubeSolutionUrl: q.youtube_solution_url || null
-          });
+            mistakeCases.push({
+              questionId: q._id.toString(),
+              questionOrder: idx + 1,
+              questionPromptText: q.question_text || `السؤال رقم ${idx + 1}`,
+              questionImageUrl: q.question_image_url || null,
+              studentTextAnswer: selectedText,
+              correctAnswerText: correctText,
+              errorNote: `إجابة غير صحيحة. الإجابة الصحيحة هي: "${correctText}"`,
+              youtubeSolutionUrl: q.youtube_solution_url || null
+            });
+          }
+        } else if (q.question_type === 'INPUT_TEXT') {
+          const studentAns: any = textAnswersMap.get(q._id.toString());
+          const isCorrect = studentAns ? studentAns.is_correct : false;
+
+          if (!isCorrect) {
+            const studentTyped = studentAns ? (studentAns.text_answer || 'لم تتم الإجابة') : 'لم تتم الإجابة';
+            const acceptedText = q.accepted_answers && q.accepted_answers.length > 0
+              ? q.accepted_answers.join(' / ')
+              : '';
+
+            mistakeCases.push({
+              questionId: q._id.toString(),
+              questionOrder: idx + 1,
+              questionPromptText: q.question_text || `السؤال رقم ${idx + 1}`,
+              questionImageUrl: q.question_image_url || null,
+              studentTextAnswer: studentTyped,
+              correctAnswerText: acceptedText,
+              errorNote: `إجابة غير صحيحة. الإجابات المقبولة هي: "${acceptedText}"`,
+              youtubeSolutionUrl: q.youtube_solution_url || null
+            });
+          }
         }
-      } else if (q.question_type === 'INPUT_TEXT') {
-        const studentAns: any = textAnswersMap.get(q._id.toString());
-        const isCorrect = studentAns ? studentAns.is_correct : false;
-
-        if (!isCorrect) {
-          const studentTyped = studentAns ? (studentAns.text_answer || 'لم تتم الإجابة') : 'لم تتم الإجابة';
-          const acceptedText = q.accepted_answers && q.accepted_answers.length > 0
-            ? q.accepted_answers.join(' / ')
-            : '';
-
-          mistakeCases.push({
-            questionId: q._id.toString(),
-            questionOrder: idx + 1,
-            questionPromptText: q.question_text || `السؤال رقم ${idx + 1}`,
-            questionImageUrl: q.question_image_url || null,
-            studentTextAnswer: studentTyped,
-            correctAnswerText: acceptedText,
-            errorNote: `إجابة غير صحيحة. الإجابات المقبولة هي: "${acceptedText}"`,
-            youtubeSolutionUrl: q.youtube_solution_url || null
-          });
-        }
-      }
-    });
+      });
+    }
 
     // 2. Add teacher's custom mistake cases (for essay or specific questions)
     (submission.custom_mistake_cases || []).forEach((c: any, cIdx: number) => {
@@ -1608,6 +1689,7 @@ export class AssessmentsService {
   /**
    * Retrieves all completed / in-progress submissions for the authenticated student
    * GET /api/v1/assessments/my-submissions
+   * Lazily auto-finalizes any expired IN_PROGRESS stubs so the student always sees truthful status.
    */
   async getMySubmissions(studentId: string) {
     const submissions = await SubmissionModel.find({
@@ -1618,6 +1700,21 @@ export class AssessmentsService {
       .populate('unit_package_id', 'title_ar title_en')
       .sort({ createdAt: -1 })
       .lean();
+
+    const now = new Date();
+    for (const sub of submissions as any[]) {
+      const expiredUpdate = resolveExpiredSubmissionUpdate(sub, sub.assessment_id, now);
+      if (expiredUpdate) {
+        Object.assign(sub, expiredUpdate);
+        try {
+          if (mongoose.connection.readyState === 1 && typeof SubmissionModel.updateOne === 'function') {
+            await SubmissionModel.updateOne({ _id: sub._id }, { $set: expiredUpdate });
+          }
+        } catch {
+          // Non-fatal in unit tests or transient errors
+        }
+      }
+    }
 
     return submissions.map((sub: any) => mapStudentSubmissionSummary(sub));
   }
