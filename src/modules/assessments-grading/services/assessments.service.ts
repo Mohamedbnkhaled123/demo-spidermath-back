@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { Types } from 'mongoose';
+import mongoose, { Types } from 'mongoose';
 import {
   AssessmentModel,
   IAssessmentDocument,
@@ -14,7 +14,8 @@ import { SubscriptionModel } from '../../../models/subscription.model';
 import { UnitPackageModel } from '../../../models/unit-package.model';
 import { UserModel } from '../../../models/user.model';
 import { GamificationLogModel } from '../../../models/gamification-log.model';
-import { NotificationModel } from '../../../models/notification.model';
+import { NotificationFactory } from '../../../common/factories/notification.factory';
+import { notificationDispatchService } from '../../gamification-alerts/services/notification-dispatch.service';
 import {
   assessmentAnswerKeyCache,
   LruCacheStore,
@@ -41,7 +42,6 @@ import {
 import { QuestionGraderFactory } from '../factories/question-grader.factory';
 import { MonotonicTimingAuditStrategy } from '../strategies/monotonic-timing-audit.strategy';
 import { QuizPassedXpStrategy } from '../strategies/xp-calculation.strategy';
-import { BatchAlertService } from './batch-alert.service';
 import { validateAndNormalizeYouTubeUrl } from '../utils/youtube-url.util';
 
 export interface IStartAssessmentResponse {
@@ -229,6 +229,50 @@ export class AssessmentsService {
 
     if (dto.is_published) {
       publicCmsCache.clear();
+    }
+
+    // Notify eligible students when a new non-placement assessment is published
+    if (assessment.is_published && !assessment.is_placement_test && mongoose.connection.readyState === 1) {
+      try {
+        let recipientIds: Types.ObjectId[] = [];
+        if (assessment.unit_package_id && !assessment.is_free) {
+          const activeSubs = await SubscriptionModel.find({
+            unit_package_id: assessment.unit_package_id,
+            subscription_status: 'ACTIVE',
+            expires_at: { $gt: new Date() }
+          })
+            .select('student_id')
+            .lean();
+          recipientIds = activeSubs.map((s) => s.student_id as Types.ObjectId);
+        } else {
+          const compatibleCurrs = getCompatibleCurriculumsForQuery(assessment.curriculum);
+          const students = await UserModel.find({
+            role: ROLES.STUDENT,
+            is_archived: { $ne: true },
+            grade_level: assessment.grade_level,
+            curriculum: { $in: compatibleCurrs }
+          })
+            .select('_id')
+            .limit(500)
+            .lean();
+          recipientIds = students.map((s) => s._id as Types.ObjectId);
+        }
+
+        if (recipientIds.length > 0) {
+          const payloads = recipientIds.map((rid) =>
+            NotificationFactory.createNewAssessmentAlert({
+              recipientId: rid,
+              assessmentId: assessment._id,
+              titleAr: assessment.title_ar,
+              titleEn: assessment.title_en,
+              assessmentType: assessment.assessment_type
+            })
+          );
+          await notificationDispatchService.dispatchMany(payloads);
+        }
+      } catch (notifyErr) {
+        console.warn('[AssessmentsService] Failed to notify students on new assessment:', notifyErr);
+      }
     }
 
     return assessment;
@@ -897,96 +941,7 @@ export class AssessmentsService {
       }
     }
 
-    // Asynchronously dispatch notifications without blocking HTTP response (0ms latency impact)
-    setImmediate(async () => {
-      // Check if this submission has already been notified (Idempotency Retries)
-      if (processedSubmissionNotificationCache.has(dto.idempotency_key)) {
-        return;
-      }
-
-      const existingSubmission = await SubmissionModel.findOne({
-        student_id: new Types.ObjectId(studentId),
-        assessment_id: new Types.ObjectId(assessmentId),
-        idempotency_key: dto.idempotency_key
-      }).select('_id sync_queue_status createdAt').lean();
-
-      if (
-        existingSubmission &&
-        existingSubmission.sync_queue_status === 'SYNCED_ONLINE' &&
-        existingSubmission.createdAt &&
-        Date.now() - new Date(existingSubmission.createdAt).getTime() > 10000
-      ) {
-        processedSubmissionNotificationCache.set(dto.idempotency_key, { notified: true });
-        return;
-      }
-
-      processedSubmissionNotificationCache.set(dto.idempotency_key, { notified: true });
-      try {
-        await BatchAlertService.recordSubmissionForGrading({
-          assessmentId: new Types.ObjectId(assessmentId),
-          assessmentTitleAr: cachedPayload.titleAr,
-          assessmentTitleEn: cachedPayload.titleEn
-        });
-
-        const studentUser = await UserModel.findById(studentId).select('full_name student_code parent_phone').lean();
-        const sName = studentUser?.full_name || 'طالب';
-        const sCode = studentUser?.student_code ? ' (' + studentUser.student_code + ')' : '';
-
-        // Notify Teacher immediately with cached admin ID
-        if (!cachedSuperAdminId) {
-          const adminUser = await UserModel.findOne({ role: ROLES.SUPER_ADMIN }).select('_id').lean();
-          if (adminUser) {
-            cachedSuperAdminId = adminUser._id as Types.ObjectId;
-          }
-        }
-
-        if (cachedSuperAdminId) {
-          await NotificationModel.create({
-            recipient_id: cachedSuperAdminId,
-            recipient_role: ROLES.SUPER_ADMIN,
-            alert_category: 'ADMIN_BATCHED_SUBMISSIONS',
-            title_ar: `تسليم واجب جديد: ${cachedPayload.titleAr}`,
-            title_en: `New Submission: ${cachedPayload.titleEn}`,
-            body_ar: `قام الطالب ${sName}${sCode} بتسليم إجاباته بنجاح وهو الآن بانتظار التصحيح والاعتماد.`,
-            body_en: `Student ${sName} has submitted ${cachedPayload.titleEn}.`,
-            action_url: '/admin',
-            is_read: false,
-            created_at: new Date()
-          });
-        }
-
-        // Notify Parent immediately
-        if (studentUser) {
-          const parentQuery: any[] = [{ linked_children: studentUser._id }];
-          if (studentUser.parent_phone) {
-            parentQuery.push({ phone: studentUser.parent_phone });
-            parentQuery.push({ phone_number: studentUser.parent_phone });
-          }
-          const parentUser = await UserModel.findOne({
-            role: ROLES.PARENT,
-            $or: parentQuery
-          }).select('_id').lean();
-
-          if (parentUser) {
-            await NotificationModel.create({
-              recipient_id: parentUser._id as Types.ObjectId,
-              recipient_role: ROLES.PARENT,
-              alert_category: 'STUDENT_NEW_ASSESSMENT',
-              title_ar: `تسليم واجب: ${cachedPayload.titleAr}`,
-              title_en: `Homework Submitted: ${cachedPayload.titleEn}`,
-              body_ar: `قام ابنكم ${sName} بتسليم إجابات ${cachedPayload.titleAr} بنجاح، وسيتم إشعاركم فور تصحيح الواجب واعتماد النتيجة.`,
-              body_en: `Your child ${sName} has submitted ${cachedPayload.titleEn}.`,
-              action_url: '/parent',
-              is_read: false,
-              created_at: new Date()
-            });
-          }
-        }
-      } catch (alertErr) {
-        console.warn('Failed to dispatch background instant submission alert:', alertErr);
-      }
-    });
-
+    const shouldDispatchNotifications = !processedSubmissionNotificationCache.has(dto.idempotency_key);
     const finalTotalScore = totalAutoScore; // essay_manual_score = 0 until reviewed
 
     // 6. 1 DB Round-Trip Atomic Upsert (Single Atomic Operation for 100% Race-Condition Immunity)
@@ -1090,6 +1045,68 @@ export class AssessmentsService {
         }
       } else {
         throw err;
+      }
+    }
+
+    // Await bounded instant DB + Web Push notifications BEFORE returning (Vercel Serverless safe)
+    if (shouldDispatchNotifications) {
+      processedSubmissionNotificationCache.set(dto.idempotency_key, { notified: true });
+      try {
+        const studentUser = await UserModel.findById(studentId).select('full_name student_code parent_phone').lean();
+        const sName = studentUser?.full_name || 'طالب';
+
+        if (!cachedSuperAdminId) {
+          const adminUser = await UserModel.findOne({ role: ROLES.SUPER_ADMIN }).select('_id').lean();
+          if (adminUser) {
+            cachedSuperAdminId = adminUser._id as Types.ObjectId;
+          }
+        }
+
+        const tasks: Promise<unknown>[] = [];
+
+        if (cachedSuperAdminId) {
+          tasks.push(
+            notificationDispatchService.dispatchOne(
+              NotificationFactory.createAdminSubmissionReceivedAlert({
+                adminId: cachedSuperAdminId,
+                studentName: sName,
+                studentCode: studentUser?.student_code,
+                assessmentId,
+                assessmentTitleAr: cachedPayload.titleAr,
+                assessmentTitleEn: cachedPayload.titleEn
+              })
+            )
+          );
+        }
+
+        if (studentUser) {
+          const parentQuery: any[] = [{ linked_children: studentUser._id }];
+          if (studentUser.parent_phone) {
+            parentQuery.push({ phone: studentUser.parent_phone });
+            parentQuery.push({ phone_number: studentUser.parent_phone });
+          }
+          const parentUser = await UserModel.findOne({
+            role: ROLES.PARENT,
+            $or: parentQuery
+          }).select('_id').lean();
+
+          if (parentUser) {
+            tasks.push(
+              notificationDispatchService.dispatchOne(
+                NotificationFactory.createParentSubmissionReceivedAlert({
+                  recipientId: parentUser._id as Types.ObjectId,
+                  studentName: sName,
+                  assessmentTitleAr: cachedPayload.titleAr,
+                  assessmentTitleEn: cachedPayload.titleEn
+                })
+              )
+            );
+          }
+        }
+
+        await Promise.allSettled(tasks);
+      } catch (alertErr) {
+        console.warn('Failed to dispatch instant submission alert:', alertErr);
       }
     }
 

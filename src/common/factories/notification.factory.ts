@@ -103,7 +103,160 @@ export class NotificationFactory {
       title_en: 'New Device Approved Successfully',
       body_ar: `تم اعتماد جهازك (${params.deviceType}) بواسطة المهندسة هبة عبدالوهاب. يمكنك الآن متابعة دروسك عليه بحرية.`,
       body_en: `Your device (${params.deviceType}) has been approved by Eng. Heba Abdel-Wahab. You can now access your lessons.`,
-      action_url: `/dashboard`,
+      action_url: `/student`,
+      batch_counter: 1,
+      is_read: false
+    };
+  }
+
+  /**
+   * Generates notification for Student when a study unit / subscription is activated.
+   */
+  static createUnitActivatedAlert(params: {
+    recipientId: Types.ObjectId;
+    unitId: Types.ObjectId | string;
+    unitTitleAr: string;
+    unitTitleEn?: string;
+  }): Omit<INotification, 'created_at'> {
+    const enTitle = params.unitTitleEn || params.unitTitleAr;
+    return {
+      recipient_id: params.recipientId,
+      recipient_role: ROLES.STUDENT,
+      alert_category: 'STUDENT_UNIT_ACTIVATED',
+      title_ar: `تم تفعيل الوحدة: ${params.unitTitleAr}`,
+      title_en: `Unit Activated: ${enTitle}`,
+      body_ar: `تم تفعيل اشتراكك في "${params.unitTitleAr}" بنجاح. يمكنك البدء بمشاهدة المحاضرات وحل التمارين الآن.`,
+      body_en: `Your access to "${enTitle}" is now active. Start watching lectures and solving exercises right away.`,
+      action_url: `/student/units/${params.unitId.toString()}`,
+      batch_counter: 1,
+      is_read: false
+    };
+  }
+
+  /**
+   * Generates notification for subscribed Students when a new lecture is added to a unit.
+   */
+  static createNewLectureAlert(params: {
+    recipientId: Types.ObjectId;
+    unitId: Types.ObjectId | string;
+    lectureTitleAr: string;
+    lectureTitleEn?: string;
+    unitTitleAr?: string;
+  }): Omit<INotification, 'created_at'> {
+    const enTitle = params.lectureTitleEn || params.lectureTitleAr;
+    const unitSuffix = params.unitTitleAr ? ` في ${params.unitTitleAr}` : '';
+    return {
+      recipient_id: params.recipientId,
+      recipient_role: ROLES.STUDENT,
+      alert_category: 'STUDENT_NEW_LECTURE',
+      title_ar: `محاضرة جديدة: ${params.lectureTitleAr}`,
+      title_en: `New Lecture: ${enTitle}`,
+      body_ar: `تمت إضافة محاضرة جديدة "${params.lectureTitleAr}"${unitSuffix}. اضغط لبدء المشاهدة الآن.`,
+      body_en: `A new lecture "${enTitle}" has been published. Click to watch now.`,
+      action_url: `/student/units/${params.unitId.toString()}`,
+      batch_counter: 1,
+      is_read: false
+    };
+  }
+
+  /**
+   * Generates notification for Students when a new quiz or homework is published.
+   */
+  static createNewAssessmentAlert(params: {
+    recipientId: Types.ObjectId;
+    assessmentId: Types.ObjectId | string;
+    titleAr: string;
+    titleEn?: string;
+    assessmentType: string;
+  }): Omit<INotification, 'created_at'> {
+    const isHomework = params.assessmentType === 'HOMEWORK';
+    const typeAr = isHomework ? 'واجب جديد' : 'امتحان جديد';
+    const typeEn = isHomework ? 'New Homework' : 'New Quiz';
+    const enTitle = params.titleEn || params.titleAr;
+    return {
+      recipient_id: params.recipientId,
+      recipient_role: ROLES.STUDENT,
+      alert_category: 'STUDENT_NEW_ASSESSMENT',
+      title_ar: `${typeAr}: ${params.titleAr}`,
+      title_en: `${typeEn}: ${enTitle}`,
+      body_ar: `تم نشر ${typeAr} بعنوان "${params.titleAr}". اضغط للبدء في الحل الآن.`,
+      body_en: `${typeEn} "${enTitle}" is now available. Click to start solving.`,
+      action_url: `/student/assessments/${params.assessmentId.toString()}`,
+      batch_counter: 1,
+      is_read: false
+    };
+  }
+
+  /**
+   * Generates notification for Super Admin when a new placement lead registers.
+   */
+  static createAdminNewLeadAlert(params: {
+    adminId: Types.ObjectId;
+    studentName: string;
+    phone: string;
+    gradeLevel: string;
+    scorePct: number;
+  }): Omit<INotification, 'created_at'> {
+    return {
+      recipient_id: params.adminId,
+      recipient_role: ROLES.SUPER_ADMIN,
+      alert_category: 'ADMIN_NEW_LEAD_INSTANT',
+      title_ar: `طالب جديد من اختبار تحديد المستوى`,
+      title_en: `New Placement Lead`,
+      body_ar: `سجّل الطالب ${params.studentName} (${params.phone}) نتيجة ${params.scorePct}% في صف ${params.gradeLevel}.`,
+      body_en: `Student ${params.studentName} (${params.phone}) scored ${params.scorePct}% in ${params.gradeLevel}.`,
+      action_url: `/admin/leads`,
+      batch_counter: 1,
+      is_read: false
+    };
+  }
+
+  /**
+   * Generates instant notification for Super Admin when a student submits an assessment.
+   */
+  static createAdminSubmissionReceivedAlert(params: {
+    adminId: Types.ObjectId;
+    studentName: string;
+    studentCode?: string | null;
+    assessmentId: Types.ObjectId | string;
+    assessmentTitleAr: string;
+    assessmentTitleEn?: string;
+  }): Omit<INotification, 'created_at'> {
+    const codeTag = params.studentCode ? ` (${params.studentCode})` : '';
+    const enTitle = params.assessmentTitleEn || params.assessmentTitleAr;
+    return {
+      recipient_id: params.adminId,
+      recipient_role: ROLES.SUPER_ADMIN,
+      alert_category: 'ADMIN_BATCHED_SUBMISSIONS',
+      title_ar: `تسليم جديد: ${params.assessmentTitleAr}`,
+      title_en: `New Submission: ${enTitle}`,
+      body_ar: `قام الطالب ${params.studentName}${codeTag} بتسليم إجاباته في "${params.assessmentTitleAr}".`,
+      body_en: `Student ${params.studentName}${codeTag} submitted "${enTitle}".`,
+      action_url: `/admin/grading-studio/${params.assessmentId.toString()}`,
+      batch_counter: 1,
+      is_read: false
+    };
+  }
+
+  /**
+   * Generates instant notification for Parent when their child submits an assessment.
+   */
+  static createParentSubmissionReceivedAlert(params: {
+    recipientId: Types.ObjectId;
+    studentName: string;
+    assessmentTitleAr: string;
+    assessmentTitleEn?: string;
+  }): Omit<INotification, 'created_at'> {
+    const enTitle = params.assessmentTitleEn || params.assessmentTitleAr;
+    return {
+      recipient_id: params.recipientId,
+      recipient_role: ROLES.PARENT,
+      alert_category: 'STUDENT_NEW_ASSESSMENT',
+      title_ar: `تسليم واجب: ${params.assessmentTitleAr}`,
+      title_en: `Homework Submitted: ${enTitle}`,
+      body_ar: `قام ابنكم ${params.studentName} بتسليم إجابات "${params.assessmentTitleAr}" بنجاح، وسيتم إشعاركم فور اعتماد النتيجة.`,
+      body_en: `Your child ${params.studentName} submitted "${enTitle}". You will be notified once graded.`,
+      action_url: '/parent',
       batch_counter: 1,
       is_read: false
     };

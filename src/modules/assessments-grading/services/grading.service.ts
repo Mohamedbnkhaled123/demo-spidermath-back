@@ -2,9 +2,9 @@ import { Types } from 'mongoose';
 import { SubmissionModel, ISubmissionDocument, IEssayAnswer } from '../../../models/submission.model';
 import { AssessmentModel, IAssessmentDocument } from '../../../models/assessment.model';
 import { UserModel, IUserDocument } from '../../../models/user.model';
-import { NotificationModel } from '../../../models/notification.model';
 import { GamificationLogModel } from '../../../models/gamification-log.model';
 import { NotificationFactory } from '../../../common/factories/notification.factory';
+import { notificationDispatchService } from '../../gamification-alerts/services/notification-dispatch.service';
 import { AppError } from '../../../common/utils/app-error.util';
 import { ERROR_CODES } from '../../../common/constants/error-codes.constant';
 import { ROLES } from '../../../common/constants/roles.constant';
@@ -386,7 +386,7 @@ export class GradingService {
         youtubeSolutionUrl: firstSolutionUrl,
         submissionId: submission._id
       });
-      await NotificationModel.create(studentAlert);
+      await notificationDispatchService.dispatchOne(studentAlert);
 
       // If student has a linked parent or parent phone, notify parent
       const parentQuery: any[] = [{ linked_children: student._id }];
@@ -410,7 +410,7 @@ export class GradingService {
           youtubeSolutionUrl: firstSolutionUrl,
           submissionId: submission._id
         });
-        await NotificationModel.create(parentAlert);
+        await notificationDispatchService.dispatchOne(parentAlert);
       }
     }
 
@@ -543,7 +543,7 @@ export class GradingService {
         youtubeSolutionUrl: null,
         submissionId: submission._id
       });
-      await NotificationModel.create(studentAlert);
+      await notificationDispatchService.dispatchOne(studentAlert);
 
       const parentQuery: any[] = [{ linked_children: student._id }];
       if (student.parent_phone) {
@@ -566,7 +566,7 @@ export class GradingService {
           youtubeSolutionUrl: null,
           submissionId: submission._id
         });
-        await NotificationModel.create(parentAlert);
+        await notificationDispatchService.dispatchOne(parentAlert);
       }
     } catch (notifErr) {
       console.warn('Failed to dispatch notifications on approval:', notifErr);

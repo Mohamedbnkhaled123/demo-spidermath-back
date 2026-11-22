@@ -1,14 +1,20 @@
 import { Request, Response, NextFunction } from 'express';
-import { Types } from 'mongoose';
+import mongoose, { Types } from 'mongoose';
 import { LectureMaterialModel } from '../../../models/lecture-material.model';
 import { UnitPackageModel } from '../../../models/unit-package.model';
 import { AssessmentModel } from '../../../models/assessment.model';
+import { SubscriptionModel } from '../../../models/subscription.model';
+import { UserModel } from '../../../models/user.model';
 import { AppError } from '../../../common/utils/app-error.util';
 import { ERROR_CODES } from '../../../common/constants/error-codes.constant';
+import { ROLES } from '../../../common/constants/roles.constant';
+import { getCompatibleCurriculumsForQuery } from '../../../common/constants/curriculum-hierarchy.constant';
 import { CryptoProxyService } from '../../../common/utils/crypto.util';
 import { createSuccessResponse } from '../../../common/interfaces/api-response.interface';
 import { fetchYouTubeVideoDurationSec } from '../utils/youtube-duration.util';
 import { publicCmsCache } from '../../../config/cache.config';
+import { NotificationFactory } from '../../../common/factories/notification.factory';
+import { notificationDispatchService } from '../../gamification-alerts/services/notification-dispatch.service';
 
 export class AdminLecturesController {
   /**
@@ -117,6 +123,51 @@ export class AdminLecturesController {
       // Update unit lecture count
       unit.lectures_count = existingCount + 1;
       await unit.save();
+
+      // Notify subscribed students (or grade students for free lectures) in real time
+      if (mongoose.connection.readyState === 1) {
+        try {
+          let recipientIds: Types.ObjectId[] = [];
+          if (lecture.is_free) {
+            const compatibleCurrs = getCompatibleCurriculumsForQuery(unit.curriculum);
+            const students = await UserModel.find({
+              role: ROLES.STUDENT,
+              is_archived: { $ne: true },
+              grade_level: unit.grade_level,
+              curriculum: { $in: compatibleCurrs }
+            })
+              .select('_id')
+              .limit(500)
+              .lean();
+            recipientIds = students.map((s) => s._id as Types.ObjectId);
+          } else {
+            const subs = await SubscriptionModel.find({
+              unit_package_id: unit._id,
+              subscription_status: 'ACTIVE',
+              expires_at: { $gt: new Date() }
+            })
+              .select('student_id')
+              .lean();
+            recipientIds = subs.map((s) => s.student_id as Types.ObjectId);
+          }
+
+          if (recipientIds.length > 0) {
+            await notificationDispatchService.dispatchMany(
+              recipientIds.map((rid) =>
+                NotificationFactory.createNewLectureAlert({
+                  recipientId: rid,
+                  unitId: unit._id,
+                  lectureTitleAr: lecture.lecture_title_ar,
+                  lectureTitleEn: lecture.lecture_title_en,
+                  unitTitleAr: unit.title_ar
+                })
+              )
+            );
+          }
+        } catch (notifyErr) {
+          console.warn('[AdminLecturesController] Failed to notify students on new lecture:', notifyErr);
+        }
+      }
 
       res.status(201).json(createSuccessResponse(lecture));
     } catch (error) {

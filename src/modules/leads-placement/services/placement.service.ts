@@ -1,11 +1,15 @@
-import { Types } from 'mongoose';
+import mongoose, { Types } from 'mongoose';
 import { AssessmentModel } from '../../../models/assessment.model';
 import { PlacementAttemptModel, AcademicLevelBadge } from '../../../models/placement-attempt.model';
 import { LeadModel } from '../../../models/lead.model';
+import { UserModel } from '../../../models/user.model';
 import { CmsConfigModel } from '../../../models/cms-config.model';
 import { AppError } from '../../../common/utils/app-error.util';
 import { ERROR_CODES } from '../../../common/constants/error-codes.constant';
+import { ROLES } from '../../../common/constants/roles.constant';
 import { generatePlacementLeadWhatsAppLink } from '../../../common/utils/whatsapp-link.util';
+import { NotificationFactory } from '../../../common/factories/notification.factory';
+import { notificationDispatchService } from '../../gamification-alerts/services/notification-dispatch.service';
 import { PlacementQueryDto } from '../dto/placement-query.dto';
 import { SubmitPlacementDto } from '../dto/submit-placement.dto';
 import { UnlockPlacementDto } from '../dto/unlock-placement.dto';
@@ -352,6 +356,26 @@ export class PlacementService {
       });
 
       attempt.linked_lead_id = lead._id;
+
+      // Notify Super Admin immediately (DB + Web Push) on new placement lead
+      if (mongoose.connection.readyState === 1) {
+        try {
+          const superAdmin = await UserModel.findOne({ role: ROLES.SUPER_ADMIN }).select('_id').lean();
+          if (superAdmin) {
+            await notificationDispatchService.dispatchOne(
+              NotificationFactory.createAdminNewLeadAlert({
+                adminId: superAdmin._id as Types.ObjectId,
+                studentName: dto.fullName.trim(),
+                phone: dto.phone.trim(),
+                gradeLevel: attempt.grade_level,
+                scorePct: attempt.score_percentage
+              })
+            );
+          }
+        } catch (notifyErr) {
+          console.warn('[PlacementService] Failed to notify admin on new lead:', notifyErr);
+        }
+      }
     } else {
       // Update existing lead phone and name
       lead.full_name = dto.fullName.trim();

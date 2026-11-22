@@ -11,4 +11,5 @@ export * from './assessment.model';
 export * from './submission.model';
 export * from './gamification-log.model';
 export * from './notification.model';
+export * from './push-subscription.model';
 export * from './cms-config.model';

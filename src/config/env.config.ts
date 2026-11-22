@@ -107,7 +107,12 @@ const envSchema = z.object({
   AI_EXTRACTION_PROVIDER: z.string().default('gemini'),
   GEMINI_EXTRACTION_MODEL: z.string().default('gemini-3.5-flash-lite'),
   GEMINI_MODEL: z.string().default('gemini-3.5-flash-lite'),
-  GEMINI_FALLBACK_MODEL: z.string().default('gemini-3-flash-preview')
+  GEMINI_FALLBACK_MODEL: z.string().default('gemini-3-flash-preview'),
+
+  // Real-Time Web Push (VAPID) — Optional until configured in Vercel env
+  VAPID_PUBLIC_KEY: z.string().optional().default(''),
+  VAPID_PRIVATE_KEY: z.string().optional().default(''),
+  VAPID_SUBJECT: z.string().optional().default('mailto:admin@spider-math.com')
 });
 
 export type EnvConfig = z.infer<typeof envSchema>;

@@ -1,9 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
+import { Types } from 'mongoose';
 import { AppError } from '../common/utils/app-error.util';
 import { ERROR_CODES } from '../common/constants/error-codes.constant';
 import { ROLES } from '../common/constants/roles.constant';
 import { deviceWhitelistCache } from '../config/cache.config';
 import { UserModel } from '../models/user.model';
+import { NotificationFactory } from '../common/factories/notification.factory';
+import { notificationDispatchService } from '../modules/gamification-alerts/services/notification-dispatch.service';
 
 /**
  * Additive Device Lock Guard Middleware
@@ -62,18 +65,44 @@ export async function deviceLockGuard(req: Request, _res: Response, next: NextFu
     }
 
     // Device not found in student's approved list -> Automatically persist pending_device_req in DB so it appears in Admin Dashboard
-    await UserModel.findByIdAndUpdate(studentId, {
-      $set: {
-        pending_device_req: {
-          device_uuid: deviceUuid,
-          device_type: req.header('User-Agent')?.includes('Mobile') ? 'Mobile Device' : 'Desktop Browser',
-          browser_info: req.header('User-Agent') || 'Web Browser',
-          ip_address: req.ip || req.socket.remoteAddress || '127.0.0.1',
-          requested_at: new Date(),
-          status: 'PENDING'
+    const deviceType = req.header('User-Agent')?.includes('Mobile') ? 'Mobile Device' : 'Desktop Browser';
+    const browserInfo = req.header('User-Agent') || 'Web Browser';
+    const updatedStudent = await UserModel.findByIdAndUpdate(
+      studentId,
+      {
+        $set: {
+          pending_device_req: {
+            device_uuid: deviceUuid,
+            device_type: deviceType,
+            browser_info: browserInfo,
+            ip_address: req.ip || req.socket.remoteAddress || '127.0.0.1',
+            requested_at: new Date(),
+            status: 'PENDING'
+          }
         }
+      },
+      { new: true }
+    )
+      .select('full_name student_code')
+      .lean();
+
+    try {
+      const superAdmin = await UserModel.findOne({ role: ROLES.SUPER_ADMIN }).select('_id').lean();
+      if (superAdmin && updatedStudent) {
+        await notificationDispatchService.dispatchOne(
+          NotificationFactory.createAdminDeviceApprovalAlert({
+            adminId: superAdmin._id as Types.ObjectId,
+            studentId: new Types.ObjectId(studentId),
+            studentName: updatedStudent.full_name || 'طالب',
+            studentCode: updatedStudent.student_code,
+            deviceType,
+            browserInfo: browserInfo.slice(0, 80)
+          })
+        );
       }
-    });
+    } catch (alertErr) {
+      console.warn('[deviceLockGuard] Failed to notify admin on pending device:', alertErr);
+    }
 
     return next(
       new AppError(

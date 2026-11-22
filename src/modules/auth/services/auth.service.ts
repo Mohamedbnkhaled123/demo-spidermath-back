@@ -10,9 +10,9 @@ import { generateStudentHaCode } from '../../../common/utils/ha-code-generator.u
 import { NotificationFactory } from '../../../common/factories/notification.factory';
 import { UserModel, IApprovedDevice, IUserDocument } from '../../../models/user.model';
 import { SubscriptionModel } from '../../../models/subscription.model';
-import { NotificationModel } from '../../../models/notification.model';
 import { PlacementAttemptModel } from '../../../models/placement-attempt.model';
 import { CmsConfigModel } from '../../../models/cms-config.model';
+import { notificationDispatchService } from '../../gamification-alerts/services/notification-dispatch.service';
 import { GoogleLoginDto } from '../dto/google-login.dto';
 import {
   AdminLoginDto,
@@ -475,7 +475,7 @@ export class AuthService {
     user.account_lock_status = 'PENDING_DEVICE_APPROVAL';
     await user.save();
 
-    // Trigger instant alert for Super Admin
+    // Trigger instant alert + Web Push for Super Admin
     const superAdmin = await UserModel.findOne({ role: ROLES.SUPER_ADMIN }).select('_id');
     if (superAdmin) {
       const alert = NotificationFactory.createAdminDeviceApprovalAlert({
@@ -486,7 +486,7 @@ export class AuthService {
         deviceType: dto.deviceType,
         browserInfo: dto.browserInfo
       });
-      await NotificationModel.create(alert);
+      await notificationDispatchService.dispatchOne(alert);
     }
 
     return {
@@ -810,7 +810,7 @@ export class AuthService {
       };
     }
 
-    // 3. If device is not registered in approved_devices, log pending request and throw HTTP 423
+    // 3. If device is not registered in approved_devices, log pending request, notify Admin, and throw HTTP 423
     await UserModel.findByIdAndUpdate(student._id, {
       $set: {
         pending_device_req: {
@@ -823,6 +823,23 @@ export class AuthService {
         }
       }
     });
+
+    try {
+      const superAdmin = await UserModel.findOne({ role: ROLES.SUPER_ADMIN }).select('_id').lean();
+      if (superAdmin) {
+        const alert = NotificationFactory.createAdminDeviceApprovalAlert({
+          adminId: superAdmin._id as Types.ObjectId,
+          studentId: student._id,
+          studentName: student.full_name,
+          studentCode: student.student_code,
+          deviceType: 'Web Device',
+          browserInfo: 'Student Code Login'
+        });
+        await notificationDispatchService.dispatchOne(alert);
+      }
+    } catch (alertErr) {
+      console.warn('[AuthService] Failed to notify admin on studentCodeLogin pending device:', alertErr);
+    }
 
     throw new AppError(
       'هذا الجهاز جديد وبانتظار اعتماد م/ هبة عبدالوهاب قبل السماح بالدخول.',
@@ -1021,12 +1038,12 @@ export class AuthService {
       // Invalidate student whitelist cache key so both devices work concurrently
       deviceWhitelistCache.delete(`device_whitelist:${studentId}`);
 
-      // Send approval notification to student
+      // Send approval notification + Web Push to student
       const alert = NotificationFactory.createDeviceApprovedAlert({
         recipientId: user._id,
         deviceType: pending.device_type
       });
-      await NotificationModel.create(alert);
+      await notificationDispatchService.dispatchOne(alert);
 
       return {
         success: true,

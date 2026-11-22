@@ -1,4 +1,4 @@
-import { Types } from 'mongoose';
+import mongoose, { Types } from 'mongoose';
 import {
   SubscriptionModel,
   SubscriptionStatus,
@@ -11,6 +11,8 @@ import { AppError } from '../../../common/utils/app-error.util';
 import { ERROR_CODES } from '../../../common/constants/error-codes.constant';
 import { generateSubscriptionRequestWhatsAppLink } from '../../../common/utils/whatsapp-link.util';
 import { isAcademicTrackCompatible } from '../../../common/constants/curriculum-hierarchy.constant';
+import { NotificationFactory } from '../../../common/factories/notification.factory';
+import { notificationDispatchService } from '../../gamification-alerts/services/notification-dispatch.service';
 import { ActivateSubscriptionDto } from '../dto/subscription.dto';
 
 export class SubscriptionsService {
@@ -150,6 +152,22 @@ export class SubscriptionsService {
     await UserModel.findByIdAndUpdate(student._id, {
       $set: { has_active_subscription: true }
     });
+
+    // Notify student immediately (DB + Web Push) that their unit subscription is active
+    if (mongoose.connection.readyState === 1) {
+      try {
+        await notificationDispatchService.dispatchOne(
+          NotificationFactory.createUnitActivatedAlert({
+            recipientId: student._id as Types.ObjectId,
+            unitId: unit._id,
+            unitTitleAr: unit.title_ar,
+            unitTitleEn: unit.title_en
+          })
+        );
+      } catch (notifyErr) {
+        console.warn('[SubscriptionsService] Failed to notify student on unit activation:', notifyErr);
+      }
+    }
 
     return subscription;
   }

@@ -14,6 +14,12 @@ notificationsRouter.use(authenticateJwt);
 // Get paginated notifications
 notificationsRouter.get('/', notificationsController.getUserNotifications);
 
+// Real-Time Web Push (VAPID) endpoints
+notificationsRouter.get('/push/vapid-public-key', notificationsController.getVapidPublicKey);
+notificationsRouter.post('/push/subscribe', notificationsController.subscribePush);
+notificationsRouter.post('/push/unsubscribe', notificationsController.unsubscribePush);
+notificationsRouter.post('/push/test', notificationsController.sendTestPush);
+
 // Mark all as read
 notificationsRouter.patch('/read-all', notificationsController.markAllAsRead);
 
