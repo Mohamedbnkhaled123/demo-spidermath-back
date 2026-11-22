@@ -3,7 +3,6 @@ import { authService } from '../services/auth.service';
 import { studentPromotionService } from '../services/student-promotion.service';
 import { createSuccessResponse, createErrorResponse } from '../../../common/interfaces/api-response.interface';
 import { ERROR_CODES } from '../../../common/constants/error-codes.constant';
-import { UserModel } from '../../../models/user.model';
 
 export class AuthController {
   /**
@@ -22,7 +21,8 @@ export class AuthController {
             {
               existingDevicesActive: result.existingDevicesActive,
               deviceUuid: result.deviceUuid,
-              studentId: result.studentId
+              studentId: result.studentId,
+              studentCode: result.studentCode
             }
           )
         );
@@ -256,31 +256,24 @@ export class AuthController {
    */
   public async checkDeviceStatus(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      let studentId = req.user?.sub || (req.query && (req.query.studentId as string)) || (req.body && req.body.studentId);
-      const deviceUuid = req.deviceUuid || req.header('X-Device-UUID') || (req.body && req.body.deviceUuid) || (req.query && (req.query.deviceUuid as string));
+      const studentId =
+        (req.query && (req.query.studentId as string)) ||
+        (req.body && req.body.studentId);
+      const studentCode =
+        (req.query && (req.query.studentCode as string)) ||
+        (req.body && req.body.studentCode);
+      const deviceUuid =
+        req.deviceUuid ||
+        req.header('X-Device-UUID') ||
+        (req.body && req.body.deviceUuid) ||
+        (req.query && (req.query.deviceUuid as string));
 
-      if (!studentId && deviceUuid) {
-        const student = await UserModel.findOne({
-          $or: [
-            { 'pending_device_req.device_uuid': deviceUuid },
-            { 'approved_devices.device_uuid': deviceUuid }
-          ]
-        });
-        if (student) {
-          studentId = student._id.toString();
-        }
-      }
-
-      if (!studentId) {
-        res.status(200).json(createSuccessResponse({
-          isApproved: false,
-          status: 'PENDING',
-          message: 'الجهاز قيد انتظار موافقة المهندسة هبة عبدالوهاب.'
-        }));
-        return;
-      }
-
-      const result = await authService.checkDeviceStatus(studentId, deviceUuid || '');
+      const result = await authService.checkDeviceStatusForTarget({
+        studentId,
+        studentCode,
+        authenticatedStudentId: req.user?.sub,
+        deviceUuid: deviceUuid || ''
+      });
       res.status(200).json(createSuccessResponse(result));
     } catch (error) {
       next(error);

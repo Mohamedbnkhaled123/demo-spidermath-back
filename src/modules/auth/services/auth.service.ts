@@ -496,7 +496,8 @@ export class AuthService {
       existingDevicesActive: true,
       message: 'This device is pending approval by Eng. Heba Abdel-Wahab.',
       deviceUuid: dto.deviceUuid,
-      studentId: user._id
+      studentId: user._id.toString(),
+      studentCode: user.student_code
     };
   }
 
@@ -831,7 +832,8 @@ export class AuthService {
         deviceUuid,
         accountLockStatus: 'PENDING_DEVICE_APPROVAL',
         existingDevicesActive: true,
-        studentId: student._id
+        studentId: student._id.toString(),
+        studentCode: student.student_code
       }
     );
   }
@@ -1104,6 +1106,72 @@ export class AuthService {
   }
 
   /**
+   * Resolves the exact target student for a device-status poll and checks approval strictly
+   * for that student so another approved student sharing the browser UUID is never matched.
+   */
+  public async checkDeviceStatusForTarget(params: {
+    studentId?: string;
+    studentCode?: string;
+    authenticatedStudentId?: string;
+    deviceUuid?: string;
+  }) {
+    const deviceUuid = (params.deviceUuid || '').trim();
+    const explicitStudentId = (params.studentId || '').trim();
+    const explicitStudentCode = (params.studentCode || '').trim().toUpperCase();
+
+    if (explicitStudentId && Types.ObjectId.isValid(explicitStudentId)) {
+      return this.checkDeviceStatus(explicitStudentId, deviceUuid);
+    }
+
+    if (explicitStudentCode) {
+      const targetByCode = await UserModel.findOne({ student_code: explicitStudentCode });
+      if (!targetByCode) {
+        throw new AppError('Student not found', 404, ERROR_CODES.STUDENT_NOT_FOUND_404);
+      }
+      return this.checkDeviceStatus(targetByCode._id.toString(), deviceUuid);
+    }
+
+    if (params.authenticatedStudentId) {
+      return this.checkDeviceStatus(params.authenticatedStudentId, deviceUuid);
+    }
+
+    if (deviceUuid) {
+      // Check active PENDING requests first so a newly blocked account is never masked
+      // by an older account whose approved_devices already contains this browser UUID.
+      const pendingStudent = await UserModel.findOne({
+        'pending_device_req.device_uuid': deviceUuid,
+        'pending_device_req.status': 'PENDING'
+      }).sort({ 'pending_device_req.requested_at': -1 });
+
+      if (pendingStudent) {
+        return this.checkDeviceStatus(pendingStudent._id.toString(), deviceUuid);
+      }
+
+      const recentReqStudent = await UserModel.findOne({
+        'pending_device_req.device_uuid': deviceUuid
+      }).sort({ 'pending_device_req.requested_at': -1 });
+
+      if (recentReqStudent) {
+        return this.checkDeviceStatus(recentReqStudent._id.toString(), deviceUuid);
+      }
+
+      const approvedStudent = await UserModel.findOne({
+        'approved_devices.device_uuid': deviceUuid
+      });
+
+      if (approvedStudent) {
+        return this.checkDeviceStatus(approvedStudent._id.toString(), deviceUuid);
+      }
+    }
+
+    return {
+      isApproved: false,
+      status: 'PENDING',
+      message: 'الجهاز قيد انتظار موافقة المهندسة هبة عبدالوهاب.'
+    };
+  }
+
+  /**
    * Checks whether a specific device UUID is approved for the student.
    * If approved, returns isApproved: true and refreshed token.
    */
@@ -1131,7 +1199,8 @@ export class AuthService {
       const token = this.generateToken({
         sub: user._id.toString(),
         role: user.role,
-        deviceUuid
+        deviceUuid,
+        studentCode: user.student_code
       });
 
       return {
@@ -1140,8 +1209,11 @@ export class AuthService {
         token,
         user: {
           _id: user._id.toString(),
+          id: user._id.toString(),
           student_ha_code: user.student_code,
+          studentCode: user.student_code,
           full_name: user.full_name,
+          fullName: user.full_name,
           email: user.email,
           phone: user.phone,
           parent_phone: user.parent_phone,
