@@ -33,7 +33,14 @@ export class PublicController {
   public async getLandingData(_req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const landingData = await cmsService.getPublicLandingData();
-      res.status(200).json(createSuccessResponse(landingData));
+      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=300');
+      const rawUpdatedAt = (landingData as unknown as { updatedAt?: string | Date })?.updatedAt;
+      const parsedDate = rawUpdatedAt ? new Date(rawUpdatedAt) : null;
+      const stableTimestamp =
+        parsedDate && !Number.isNaN(parsedDate.getTime())
+          ? parsedDate.toISOString()
+          : '2026-01-01T00:00:00.000Z';
+      res.status(200).json(createSuccessResponse(landingData, { timestamp: stableTimestamp }));
     } catch (error) {
       next(error);
     }
