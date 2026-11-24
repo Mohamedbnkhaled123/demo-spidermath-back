@@ -33,7 +33,7 @@ export class PublicController {
   public async getLandingData(_req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const landingData = await cmsService.getPublicLandingData();
-      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=300');
+      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=300, stale-while-revalidate=600');
       const rawUpdatedAt = (landingData as unknown as { updatedAt?: string | Date })?.updatedAt;
       const parsedDate = rawUpdatedAt ? new Date(rawUpdatedAt) : null;
       const stableTimestamp =
