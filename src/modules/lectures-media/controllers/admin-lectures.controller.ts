@@ -54,22 +54,29 @@ export class AdminLecturesController {
       const existingCount = await LectureMaterialModel.countDocuments({ unit_package_id: unit._id });
 
       const pdfMaterials: any[] = [];
+      const trimmedPdfInput = googleDrivePdfFileId ? googleDrivePdfFileId.trim() : '';
+      const directPdfUrl = /^https?:\/\//i.test(trimmedPdfInput) ? trimmedPdfInput : '';
       if (Array.isArray(req.body.pdfMaterials) && req.body.pdfMaterials.length > 0) {
         pdfMaterials.push(
           ...req.body.pdfMaterials
-            .map((p: any) => ({
-              title: p.title || `ملخص ومذكرة: ${titleAr.trim()}`,
-              storage_file_id: (p.storage_file_id || p.storageFileId || p.fileId || '').trim(),
-              google_drive_url: (p.google_drive_url || p.googleDriveUrl || '').trim(),
-              is_print_allowed: p.is_print_allowed !== undefined ? !!p.is_print_allowed : (p.isPrintAllowed !== undefined ? !!p.isPrintAllowed : !!isPrintAllowed),
-              pages_count: Number(p.pages_count || p.pagesCount || 1)
-            }))
+            .map((p: any) => {
+              const rawId = (p.storage_file_id || p.storageFileId || p.fileId || '').trim();
+              const explicitUrl = (p.google_drive_url || p.googleDriveUrl || '').trim();
+              return {
+                title: p.title || `ملخص ومذكرة: ${titleAr.trim()}`,
+                storage_file_id: rawId,
+                google_drive_url: explicitUrl || (/^https?:\/\//i.test(rawId) ? rawId : ''),
+                is_print_allowed: p.is_print_allowed !== undefined ? !!p.is_print_allowed : (p.isPrintAllowed !== undefined ? !!p.isPrintAllowed : !!isPrintAllowed),
+                pages_count: Number(p.pages_count || p.pagesCount || 1)
+              };
+            })
             .filter((p: any) => p.storage_file_id)
         );
-      } else if (googleDrivePdfFileId && googleDrivePdfFileId.trim()) {
+      } else if (trimmedPdfInput) {
         pdfMaterials.push({
           title: `ملخص ومذكرة: ${titleAr.trim()}`,
-          storage_file_id: googleDrivePdfFileId.trim(),
+          storage_file_id: trimmedPdfInput,
+          google_drive_url: directPdfUrl,
           is_print_allowed: !!isPrintAllowed,
           pages_count: 1
         });
@@ -113,7 +120,8 @@ export class AdminLecturesController {
         completion_threshold_pct: 85,
         xp_reward_on_complete: xpReward !== undefined ? Number(xpReward) : 50,
         pdf_materials: pdfMaterials,
-        google_drive_pdf_id: googleDrivePdfFileId ? googleDrivePdfFileId.trim() : '',
+        google_drive_pdf_id: trimmedPdfInput,
+        google_drive_pdf_url: directPdfUrl || (pdfMaterials[0]?.google_drive_url || ''),
         is_print_allowed: !!isPrintAllowed,
         is_free: req.body.isFree !== undefined ? !!req.body.isFree : (req.body.is_free !== undefined ? !!req.body.is_free : !!isFreeTrial),
         is_free_trial: req.body.isFree !== undefined ? !!req.body.isFree : (req.body.is_free !== undefined ? !!req.body.is_free : !!isFreeTrial),
@@ -250,23 +258,35 @@ export class AdminLecturesController {
       }
 
       if (req.body.pdfMaterials !== undefined && Array.isArray(req.body.pdfMaterials)) {
-        lecture.pdf_materials = req.body.pdfMaterials.map((p: any) => ({
-          title: p.title || `ملخص ومذكرة: ${lecture.lecture_title_ar}`,
-          storage_file_id: (p.storage_file_id || p.storageFileId || p.fileId || '').trim(),
-          google_drive_url: (p.google_drive_url || p.googleDriveUrl || '').trim(),
-          is_print_allowed: p.is_print_allowed !== undefined ? !!p.is_print_allowed : (p.isPrintAllowed !== undefined ? !!p.isPrintAllowed : !!lecture.is_print_allowed),
-          pages_count: Number(p.pages_count || p.pagesCount || 1)
-        })).filter((p: any) => p.storage_file_id);
+        lecture.pdf_materials = req.body.pdfMaterials.map((p: any) => {
+          const rawId = (p.storage_file_id || p.storageFileId || p.fileId || '').trim();
+          const explicitUrl = (p.google_drive_url || p.googleDriveUrl || '').trim();
+          return {
+            title: p.title || `ملخص ومذكرة: ${lecture.lecture_title_ar}`,
+            storage_file_id: rawId,
+            google_drive_url: explicitUrl || (/^https?:\/\//i.test(rawId) ? rawId : ''),
+            is_print_allowed: p.is_print_allowed !== undefined ? !!p.is_print_allowed : (p.isPrintAllowed !== undefined ? !!p.isPrintAllowed : !!lecture.is_print_allowed),
+            pages_count: Number(p.pages_count || p.pagesCount || 1)
+          };
+        }).filter((p: any) => p.storage_file_id);
         if (lecture.pdf_materials.length > 0 && lecture.pdf_materials[0]) {
           lecture.google_drive_pdf_id = lecture.pdf_materials[0].storage_file_id;
+          lecture.google_drive_pdf_url = lecture.pdf_materials[0].google_drive_url || '';
+        } else {
+          lecture.google_drive_pdf_id = '';
+          lecture.google_drive_pdf_url = '';
         }
       } else if (googleDrivePdfFileId !== undefined) {
-        lecture.google_drive_pdf_id = googleDrivePdfFileId ? googleDrivePdfFileId.trim() : '';
-        if (googleDrivePdfFileId && googleDrivePdfFileId.trim()) {
+        const trimmedUpdatePdf = googleDrivePdfFileId ? googleDrivePdfFileId.trim() : '';
+        const directUpdatePdfUrl = /^https?:\/\//i.test(trimmedUpdatePdf) ? trimmedUpdatePdf : '';
+        lecture.google_drive_pdf_id = trimmedUpdatePdf;
+        lecture.google_drive_pdf_url = directUpdatePdfUrl;
+        if (trimmedUpdatePdf) {
           lecture.pdf_materials = [
             {
               title: `ملخص ومذكرة: ${lecture.lecture_title_ar}`,
-              storage_file_id: googleDrivePdfFileId.trim(),
+              storage_file_id: trimmedUpdatePdf,
+              google_drive_url: directUpdatePdfUrl,
               is_print_allowed: isPrintAllowed !== undefined ? !!isPrintAllowed : (lecture.is_print_allowed ?? true),
               pages_count: 1
             } as any

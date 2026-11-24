@@ -8,6 +8,7 @@ import { NotificationModel } from '../../../models/notification.model';
 import { QuestionGraderFactory } from '../factories/question-grader.factory';
 import { GradingService } from './grading.service';
 import { mapStudentSubmissionSummary, resolveExpiredSubmissionUpdate } from './assessments.service';
+import { buildPhoneLookupVariants } from '../../../common/utils/phone-validator.util';
 
 const CELEBRATION_PHRASES_BELOW_70 = [
   'الغلط مش فشل، الغلط أول خطوة للدرجة الكاملة',
@@ -544,6 +545,13 @@ async function runQuizFlowLifecycleTests(): Promise<void> {
     (AssessmentModel as any).findById = origAsmFind2;
   }
   console.log('[PASS] Phase 9 Passed: IN_PROGRESS isolation, expiration finalization, and approval guard verified.');
+
+  // Verify Egyptian phone variant normalization for parent notification matching
+  const phoneVariants = buildPhoneLookupVariants('01028777709');
+  assert.ok(phoneVariants.includes('01028777709'));
+  assert.ok(phoneVariants.includes('201028777709'));
+  assert.ok(phoneVariants.includes('+201028777709'));
+  assert.ok(buildPhoneLookupVariants('+201028777709').includes('01028777709'));
 
   console.log('\n================================================================');
   console.log('[PASS] COMPLETE QUIZ FLOW LIFECYCLE AUTOMATED TEST SUITE PASSED! [PASS]');

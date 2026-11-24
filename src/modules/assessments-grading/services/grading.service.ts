@@ -12,6 +12,7 @@ import { GradeSubmissionDto } from '../dto/grade-submission.dto';
 import { validateAndNormalizeYouTubeUrl } from '../utils/youtube-url.util';
 import { HomeworkGradedXpStrategy, QuizPassedXpStrategy } from '../strategies/xp-calculation.strategy';
 import { resolveExpiredSubmissionUpdate } from './assessments.service';
+import { findMatchingParentUserIds } from '../../../common/utils/parent-lookup.util';
 
 export interface IPendingSubmissionsQuery {
   assessmentId?: string;
@@ -442,30 +443,24 @@ export class GradingService {
       });
       await notificationDispatchService.dispatchOne(studentAlert);
 
-      // If student has a linked parent or parent phone, notify parent
-      const parentQuery: any[] = [{ linked_children: student._id }];
-      if (student.parent_phone) {
-        parentQuery.push({ phone: student.parent_phone });
-        parentQuery.push({ phone_number: student.parent_phone });
-      }
-      const parentUser = await UserModel.findOne({
-        role: ROLES.PARENT,
-        $or: parentQuery
-      }).select('_id').lean();
-
-      if (parentUser) {
-        const parentAlert = NotificationFactory.createHomeworkGradedAlert({
-          recipientId: parentUser._id as Types.ObjectId,
-          recipientRole: ROLES.PARENT,
-          assessmentTitleAr: assessment.title_ar,
-          assessmentTitleEn: assessment.title_en,
-          score: finalTotalScore,
-          totalPoints: assessment.total_points,
-          youtubeSolutionUrl: firstSolutionUrl,
-          submissionId: submission._id
-        });
-        await notificationDispatchService.dispatchOne(parentAlert);
-      }
+      // Notify every matched parent account (via linked_children or normalized phone variants)
+      const matchedParentIds = await findMatchingParentUserIds(student as any);
+      await Promise.allSettled(
+        matchedParentIds.map((parentId) =>
+          notificationDispatchService.dispatchOne(
+            NotificationFactory.createHomeworkGradedAlert({
+              recipientId: parentId,
+              recipientRole: ROLES.PARENT,
+              assessmentTitleAr: assessment.title_ar,
+              assessmentTitleEn: assessment.title_en,
+              score: finalTotalScore,
+              totalPoints: assessment.total_points,
+              youtubeSolutionUrl: firstSolutionUrl,
+              submissionId: submission._id
+            })
+          )
+        )
+      );
     }
 
     return submission;
@@ -615,29 +610,23 @@ export class GradingService {
       });
       await notificationDispatchService.dispatchOne(studentAlert);
 
-      const parentQuery: any[] = [{ linked_children: student._id }];
-      if (student.parent_phone) {
-        parentQuery.push({ phone: student.parent_phone });
-        parentQuery.push({ phone_number: student.parent_phone });
-      }
-      const parentUser = await UserModel.findOne({
-        role: ROLES.PARENT,
-        $or: parentQuery
-      }).select('_id').lean();
-
-      if (parentUser) {
-        const parentAlert = NotificationFactory.createHomeworkGradedAlert({
-          recipientId: parentUser._id as Types.ObjectId,
-          recipientRole: ROLES.PARENT,
-          assessmentTitleAr: titleAr,
-          assessmentTitleEn: titleEn,
-          score: finalTotalScore,
-          totalPoints: assessment.total_points || 1,
-          youtubeSolutionUrl: null,
-          submissionId: submission._id
-        });
-        await notificationDispatchService.dispatchOne(parentAlert);
-      }
+      const matchedParentIds = await findMatchingParentUserIds(student as any);
+      await Promise.allSettled(
+        matchedParentIds.map((parentId) =>
+          notificationDispatchService.dispatchOne(
+            NotificationFactory.createHomeworkGradedAlert({
+              recipientId: parentId,
+              recipientRole: ROLES.PARENT,
+              assessmentTitleAr: titleAr,
+              assessmentTitleEn: titleEn,
+              score: finalTotalScore,
+              totalPoints: assessment.total_points || 1,
+              youtubeSolutionUrl: null,
+              submissionId: submission._id
+            })
+          )
+        )
+      );
     } catch (notifErr) {
       console.warn('Failed to dispatch notifications on approval:', notifErr);
     }

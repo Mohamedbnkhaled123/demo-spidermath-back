@@ -244,7 +244,7 @@ export const createAssessmentDtoSchema = createAssessmentBaseSchema
   const totalPoints = questions.reduce((sum, q) => sum + (q.points || 1), 0);
   const hasEssayQuestions = questions.some((q) => q.question_type === 'ESSAY_PHOTO');
   const rawRequiresReview = (data as any).requires_teacher_review ?? (data as any).requiresTeacherReview ?? (data as any).requires_review ?? (data as any).requiresReview ?? false;
-  const requiresTeacherReview = hasEssayQuestions ? true : !!rawRequiresReview;
+  const requiresTeacherReview = (hasEssayQuestions || assessmentType === 'HOMEWORK') ? true : !!rawRequiresReview;
 
   return {
     ...data,

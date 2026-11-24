@@ -73,8 +73,8 @@ export const updateAssessmentDtoSchema = createAssessmentBaseSchema
       ...(refSheet !== undefined ? { reference_sheet_url: refSheet } : {}),
       ...(unitPackageId !== undefined ? { unit_package_id: unitPackageId && /^[0-9a-fA-F]{24}$/.test(unitPackageId) ? unitPackageId : null } : {}),
       ...(lectureId !== undefined ? { lecture_id: lectureId && /^[0-9a-fA-F]{24}$/.test(lectureId) ? lectureId : null } : {}),
-      ...(rawRequiresReview !== undefined || hasEssayInQuestions ? {
-        requires_teacher_review: hasEssayInQuestions ? true : !!rawRequiresReview
+      ...(rawRequiresReview !== undefined || hasEssayInQuestions || assessmentType === 'HOMEWORK' ? {
+        requires_teacher_review: (hasEssayInQuestions || assessmentType === 'HOMEWORK') ? true : !!rawRequiresReview
       } : {}),
       ...(data.questions ? {
         questions: data.questions,

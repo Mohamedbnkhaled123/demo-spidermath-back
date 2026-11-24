@@ -12,6 +12,55 @@ import { AppError } from '../../../common/utils/app-error.util';
 import { ERROR_CODES } from '../../../common/constants/error-codes.constant';
 import { WatchHeartbeatDto } from '../dto/watch-heartbeat.dto';
 
+const PRIVATE_HOST_PATTERNS = [
+  /^localhost$/i,
+  /^127\.\d+\.\d+\.\d+$/,
+  /^0\.0\.0\.0$/,
+  /^::1$/,
+  /^\[::1\]$/,
+  /^10\.\d+\.\d+\.\d+$/,
+  /^192\.168\.\d+\.\d+$/,
+  /^169\.254\.\d+\.\d+$/,
+  /^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/
+];
+
+/**
+ * Resolves a stored PDF reference (Google Drive ID, Google Drive share URL, or direct HTTP/HTTPS URL)
+ * into a safe upstream download URL while blocking private/loopback SSRF targets.
+ */
+export function resolvePdfSourceUrl(rawSource: string): string {
+  const clean = (rawSource || '').trim();
+  if (!clean) {
+    throw new AppError('PDF source identifier is empty', 400, ERROR_CODES.BAD_REQUEST_400);
+  }
+
+  const driveFileMatch =
+    clean.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i) ||
+    clean.match(/drive\.google\.com\/.*[?&]id=([a-zA-Z0-9_-]+)/i);
+  if (driveFileMatch && driveFileMatch[1]) {
+    return `https://drive.google.com/uc?export=download&id=${encodeURIComponent(driveFileMatch[1])}&confirm=t`;
+  }
+
+  if (/^https?:\/\//i.test(clean)) {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(clean);
+    } catch {
+      throw new AppError('Invalid PDF URL format', 400, ERROR_CODES.BAD_REQUEST_400);
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      throw new AppError('Unsupported PDF URL protocol', 400, ERROR_CODES.BAD_REQUEST_400);
+    }
+    const hostname = parsedUrl.hostname.toLowerCase();
+    if (PRIVATE_HOST_PATTERNS.some((pat) => pat.test(hostname))) {
+      throw new AppError('Private network PDF URLs are not permitted', 400, ERROR_CODES.BAD_REQUEST_400);
+    }
+    return parsedUrl.toString();
+  }
+
+  return `https://drive.google.com/uc?export=download&id=${encodeURIComponent(clean)}&confirm=t`;
+}
+
 export class LecturesService {
   /**
    * Generates secure DRM playback session token and dynamic student watermark.
@@ -111,11 +160,15 @@ export class LecturesService {
       throw new AppError('Lecture material not found', 404, ERROR_CODES.LECTURE_NOT_FOUND_404);
     }
 
-    // Match PDF handout by storage_file_id or subdocument _id, or fallback to first handout
-    let pdfItem = null;
+    // Match PDF handout by storage_file_id, google_drive_url, or subdocument _id, or fallback to first handout
+    let pdfItem: any = null;
     if (params.fileId && params.fileId.trim() && params.fileId !== 'stream') {
+      const targetFileId = params.fileId.trim();
       pdfItem = (lecture.pdf_materials || []).find(
-        (p: any) => p.storage_file_id === params.fileId || p._id?.toString() === params.fileId
+        (p: any) =>
+          p.storage_file_id === targetFileId ||
+          p.google_drive_url === targetFileId ||
+          p._id?.toString() === targetFileId
       );
     }
     if (!pdfItem && lecture.pdf_materials && lecture.pdf_materials.length > 0) {
@@ -126,7 +179,8 @@ export class LecturesService {
       throw new AppError('Requested PDF study handout not found in this lecture', 404, ERROR_CODES.RESOURCE_NOT_FOUND_404);
     }
 
-    const googleDriveFileId = pdfItem.storage_file_id;
+    const rawPdfSource = (pdfItem.google_drive_url || pdfItem.storage_file_id || '').trim();
+    const initialStreamUrl = resolvePdfSourceUrl(rawPdfSource);
 
     // Set secure binary streaming headers
     params.res.setHeader('Content-Type', 'application/pdf');
@@ -221,7 +275,11 @@ export class LecturesService {
                       : `https://drive.google.com${matchHref[1]}`;
                     return resolve(pipeDriveStream(confirmUrl, maxRedirects - 1));
                   } else if (matchConfirm && matchConfirm[1]) {
-                    const confirmUrl = `https://drive.usercontent.google.com/download?id=${googleDriveFileId}&export=download&confirm=${matchConfirm[1]}`;
+                    const driveId =
+                      new URL(streamUrl).searchParams.get('id') ||
+                      rawPdfSource.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i)?.[1] ||
+                      rawPdfSource;
+                    const confirmUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveId)}&export=download&confirm=${matchConfirm[1]}`;
                     return resolve(pipeDriveStream(confirmUrl, maxRedirects - 1));
                   }
 
@@ -248,8 +306,7 @@ export class LecturesService {
       });
     };
 
-    const initialDriveUrl = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(googleDriveFileId)}&confirm=t`;
-    return pipeDriveStream(initialDriveUrl);
+    return pipeDriveStream(initialStreamUrl);
   }
 
   /**

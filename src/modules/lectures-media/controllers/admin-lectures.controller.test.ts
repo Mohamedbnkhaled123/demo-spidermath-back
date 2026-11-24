@@ -1,5 +1,6 @@
 import assert from 'assert';
 import { AdminLecturesController } from './admin-lectures.controller';
+import { resolvePdfSourceUrl } from '../services/lectures.service';
 import { UnitPackageModel } from '../../../models/unit-package.model';
 import { LectureMaterialModel } from '../../../models/lecture-material.model';
 import { AssessmentModel } from '../../../models/assessment.model';
@@ -420,6 +421,24 @@ async function runTests() {
     assert.deepStrictEqual(unlinkedAssessmentFilter, { lecture_id: dummyLectureId });
     assert.deepStrictEqual(unlinkedAssessmentUpdate, { $set: { lecture_id: null } });
     console.log('[PASS] Test 9 Passed: deleteLecture unlinks assessments by setting lecture_id to null.');
+  }
+
+  // Test 10: resolvePdfSourceUrl handles Drive IDs, Drive URLs, external HTTP URLs, and rejects localhost SSRF
+  {
+    assert.strictEqual(
+      resolvePdfSourceUrl('1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs'),
+      'https://drive.google.com/uc?export=download&id=1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs&confirm=t'
+    );
+    assert.strictEqual(
+      resolvePdfSourceUrl('https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view?usp=sharing'),
+      'https://drive.google.com/uc?export=download&id=1AbCdEfGhIjKlMnOpQrStUvWxYz&confirm=t'
+    );
+    assert.strictEqual(
+      resolvePdfSourceUrl('https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf'),
+      'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf'
+    );
+    assert.throws(() => resolvePdfSourceUrl('http://localhost:3000/secret.pdf'), /Private network PDF URLs/);
+    console.log('[PASS] Test 10 Passed: resolvePdfSourceUrl handles Drive IDs, external HTTPS PDFs, and SSRF protection.');
   }
 
   console.log('All AdminLecturesController unit tests PASSED successfully!');

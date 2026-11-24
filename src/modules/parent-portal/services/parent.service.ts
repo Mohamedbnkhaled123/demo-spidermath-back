@@ -182,15 +182,28 @@ export class ParentService {
       student_id: new Types.ObjectId(studentId),
       sync_queue_status: { $in: ['SYNCED_ONLINE', 'IN_PROGRESS'] }
     })
+      .populate('unit_package_id', 'title_ar title_en')
       .populate({
         path: 'assessment_id',
-        select: '+questions.correct_option_index +questions.youtube_solution_url'
+        select: '+questions.correct_option_index +questions.youtube_solution_url',
+        populate: { path: 'unit_package_id', select: 'title_ar title_en' }
       })
       .sort({ createdAt: -1 })
       .lean();
 
     const gradedAssessments = submissions.map((sub: any) => {
       const assessment = sub.assessment_id;
+      const unitObj =
+        (typeof assessment?.unit_package_id === 'object' && assessment.unit_package_id?.title_ar)
+          ? assessment.unit_package_id
+          : (typeof sub.unit_package_id === 'object' && sub.unit_package_id?.title_ar
+              ? sub.unit_package_id
+              : null);
+      const resolvedUnitId = unitObj?._id?.toString() || null;
+      const resolvedUnitTitleAr =
+        unitObj?.title_ar || (assessment?.is_placement_test ? 'اختبار تحديد المستوى' : 'تقييم عام');
+      const resolvedUnitTitleEn =
+        unitObj?.title_en || (assessment?.is_placement_test ? 'Placement Assessment' : 'General Assessment');
       const totalPoints = assessment ? assessment.total_points : 0;
       const percentage = totalPoints > 0 ? Math.round((sub.final_total_score / totalPoints) * 100) : 0;
       const isPendingReview = sub.result_visibility === 'HIDDEN_PENDING_TEACHER';
@@ -253,6 +266,10 @@ export class ParentService {
       return {
         submissionId: sub._id.toString(),
         assessmentId: assessment ? assessment._id.toString() : null,
+        unitId: resolvedUnitId,
+        unitPackageId: resolvedUnitId,
+        unitTitleAr: resolvedUnitTitleAr,
+        unitTitleEn: resolvedUnitTitleEn,
         titleAr: assessment ? assessment.title_ar : 'تقييم دراسي',
         titleEn: assessment ? assessment.title_en : 'Assessment',
         assessmentType: assessment ? assessment.assessment_type : 'QUIZ',

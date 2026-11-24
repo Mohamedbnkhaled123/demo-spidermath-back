@@ -31,7 +31,15 @@ export class LecturesController {
   public async streamGoogleDrivePdf(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const lectureId = req.params.id!;
-      const fileId = req.params.fileId!;
+      const rawFileId = req.params.fileId || (req.query.fileId as string) || '';
+      let fileId = rawFileId;
+      if (rawFileId) {
+        try {
+          fileId = decodeURIComponent(rawFileId);
+        } catch {
+          fileId = rawFileId;
+        }
+      }
       await lecturesService.streamGoogleDrivePdf({ lectureId, fileId, res });
     } catch (error) {
       next(error);

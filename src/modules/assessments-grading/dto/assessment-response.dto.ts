@@ -47,9 +47,9 @@ export interface IQuestionReviewResponseDto {
   studentTextAnswer: string;
   correctOptionIndex?: number;
   correctAnswerText: string;
-  isCorrect?: boolean;
+  isCorrect?: boolean | null;
   points: number;
-  pointsEarned?: number;
+  pointsEarned?: number | null;
   youtubeSolutionUrl: string | null;
   teacherNote: string | null;
   acceptedAnswers?: string[];

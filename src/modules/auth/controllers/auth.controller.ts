@@ -317,6 +317,33 @@ export class AuthController {
       next(error);
     }
   }
+
+  /**
+   * DELETE /api/v1/admin/users/students/:studentId/devices/:deviceUuid
+   */
+  public async revokeStudentDevice(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const studentId = req.params.studentId!;
+      const deviceUuid = decodeURIComponent(req.params.deviceUuid || '');
+      const result = await authService.revokeStudentDevice(studentId, deviceUuid);
+      res.status(200).json(createSuccessResponse(result));
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * DELETE /api/v1/admin/users/students/:studentId/devices
+   */
+  public async revokeAllStudentDevices(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const studentId = req.params.studentId!;
+      const result = await authService.revokeAllStudentDevices(studentId);
+      res.status(200).json(createSuccessResponse(result));
+    } catch (error) {
+      next(error);
+    }
+  }
 }
 
 export const authController = new AuthController();

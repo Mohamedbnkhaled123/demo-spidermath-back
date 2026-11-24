@@ -415,7 +415,10 @@ export class UnitsService {
           inProgressSubmissionId: inProgressSub ? inProgressSub._id.toString() : null,
           latestSubmissionId: latestSub ? latestSub._id.toString() : null,
           resultVisibility: latestSub ? latestSub.result_visibility : null,
-          finalTotalScore: latestSub ? latestSub.final_total_score : null,
+          finalTotalScore:
+            latestSub && latestSub.result_visibility === 'PUBLISHED_TO_STUDENT_AND_PARENT'
+              ? latestSub.final_total_score
+              : null,
           timeWindowState
         }
       };

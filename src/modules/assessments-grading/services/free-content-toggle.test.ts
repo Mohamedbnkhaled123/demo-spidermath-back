@@ -213,6 +213,16 @@ async function runTests() {
     ]
   });
   assert.equal(parsedEssayDto.requires_teacher_review, true, 'Essay DTO must force requires_teacher_review: true');
+
+  const parsedHomeworkDto = createAssessmentDtoSchema.parse({
+    title_ar: 'واجب منزلي بدون أسئلة مقالية بعد',
+    curriculum: 'EGYPTIAN',
+    grade_level: 'SEC_1',
+    assessment_type: 'HOMEWORK',
+    requiresTeacherReview: false,
+    questions: []
+  });
+  assert.equal(parsedHomeworkDto.requires_teacher_review, true, 'HOMEWORK DTO must enforce requires_teacher_review: true');
   console.log('[PASS] Test 9 Passed: createAssessmentDtoSchema correctly manages requires_teacher_review flag.');
 
   // Test 10: formatArabicStudentStage generates correct Arabic text

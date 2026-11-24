@@ -44,6 +44,14 @@ assessmentsRouter.post(
   assessmentsController.startAndCacheAssessment
 );
 
+// Save in-progress draft answers silently so expiry never drops client progress
+assessmentsRouter.patch(
+  '/:id/save-draft',
+  authenticateJwt,
+  deviceLockGuard,
+  assessmentsController.saveDraftAnswers
+);
+
 // Synchronize and grade assessment attempt (500-Concurrent Request Shield)
 assessmentsRouter.post(
   '/:id/sync-submission',

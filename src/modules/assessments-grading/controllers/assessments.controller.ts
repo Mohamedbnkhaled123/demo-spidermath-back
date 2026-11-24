@@ -101,6 +101,26 @@ export class AssessmentsController {
   };
 
   /**
+   * Saves in-progress draft answers cleanly before timer expiry
+   * PATCH /api/v1/assessments/:id/save-draft
+   */
+  saveDraftAnswers = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const result = await this.assessmentsService.saveDraftAnswers(
+        req.user!.sub,
+        req.params.id as string,
+        req.body || {}
+      );
+      res.status(200).json({
+        success: true,
+        data: result
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  /**
    * Syncs and grades an assessment submission (500-Concurrent Request Shield)
    * POST /api/v1/assessments/:id/sync-submission
    */

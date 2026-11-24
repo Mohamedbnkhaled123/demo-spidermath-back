@@ -149,3 +149,33 @@ export function arePhoneNumbersIdentical(studentPhone: string, parentPhone: stri
   const normParent = normalizePhoneForComparison(parentPhone, country);
   return Boolean(normStudent && normParent && normStudent === normParent);
 }
+
+/**
+ * Generates normalized lookup variants for matching phone numbers stored in varying formats
+ * (e.g. 010..., 2010..., +2010... for Egyptian mobile numbers).
+ */
+export function buildPhoneLookupVariants(rawPhone?: string | null): string[] {
+  const trimmed = typeof rawPhone === 'string' ? rawPhone.trim() : '';
+  if (!trimmed) return [];
+
+  const compact = trimmed.replace(/[\s\-\(\)\.]/g, '');
+  const digitsOnly = compact.replace(/[^\d]/g, '');
+  const variants = new Set<string>([trimmed]);
+  if (compact) variants.add(compact);
+  if (digitsOnly) {
+    variants.add(digitsOnly);
+    variants.add(`+${digitsOnly}`);
+  }
+
+  // Egyptian mobile normalization across local (01...), country digits (201...), and E.164 (+201...)
+  const egMatch = compact.match(/^(?:\+20|0020|20)?0?(1[0125]\d{8})$/);
+  if (egMatch && egMatch[1]) {
+    const core = egMatch[1];
+    variants.add(`0${core}`);
+    variants.add(`20${core}`);
+    variants.add(`+20${core}`);
+    variants.add(`0020${core}`);
+  }
+
+  return Array.from(variants);
+}

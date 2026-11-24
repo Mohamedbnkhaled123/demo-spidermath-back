@@ -26,7 +26,7 @@ import { ParentActivateLoginDto, ParentLinkChildDto } from '../dto/parent-auth.d
 import { DirectRegisterStudentDto } from '../dto/direct-register.dto';
 import { UpdateProfileDto } from '../dto/update-profile.dto';
 import { DeviceDecisionDto } from '../dto/device-decision.dto';
-import { validatePhoneNumber, arePhoneNumbersIdentical } from '../../../common/utils/phone-validator.util';
+import { validatePhoneNumber, arePhoneNumbersIdentical, buildPhoneLookupVariants } from '../../../common/utils/phone-validator.util';
 import {
   hashAccessCode,
   verifyAccessCode,
@@ -883,8 +883,15 @@ export class AuthService {
       await student.save();
     }
 
-    // Find or create Parent user account
-    let parent = await UserModel.findOne({ role: ROLES.PARENT, phone: dto.parentPhone });
+    // Find or create Parent user account across any phone format variant
+    const phoneVariants = buildPhoneLookupVariants(dto.parentPhone);
+    let parent = await UserModel.findOne({
+      role: ROLES.PARENT,
+      $or: [
+        { phone: { $in: phoneVariants } },
+        { phone_number: { $in: phoneVariants } }
+      ]
+    });
     if (!parent) {
       parent = await UserModel.create({
         full_name: dto.fullName || `ولي أمر الطالب ${student.full_name}`,
@@ -1070,6 +1077,68 @@ export class AuthService {
         message: 'Device request rejected.'
       };
     }
+  }
+
+  /**
+   * Super Admin Approved Device Revocation:
+   * Removes a specific approved device from a student's approved_devices[] and invalidates cache.
+   */
+  public async revokeStudentDevice(studentId: string, deviceUuid: string) {
+    const cleanUuid = (deviceUuid || '').trim();
+    if (!cleanUuid) {
+      throw new AppError('Device UUID is required', 400, ERROR_CODES.BAD_REQUEST_400);
+    }
+
+    const updated = await UserModel.findByIdAndUpdate(
+      studentId,
+      {
+        $pull: { approved_devices: { device_uuid: cleanUuid } }
+      },
+      { new: true }
+    )
+      .select('full_name student_code approved_devices')
+      .lean();
+
+    if (!updated) {
+      throw new AppError('Student not found', 404, ERROR_CODES.STUDENT_NOT_FOUND_404);
+    }
+
+    deviceWhitelistCache.delete(`device_whitelist:${studentId}`);
+
+    return {
+      success: true,
+      studentId,
+      revokedDeviceUuid: cleanUuid,
+      approvedDevices: updated.approved_devices || []
+    };
+  }
+
+  /**
+   * Super Admin Bulk Approved Device Reset:
+   * Clears all approved devices for a student and invalidates cache.
+   */
+  public async revokeAllStudentDevices(studentId: string) {
+    const updated = await UserModel.findByIdAndUpdate(
+      studentId,
+      {
+        $set: { approved_devices: [] }
+      },
+      { new: true }
+    )
+      .select('full_name student_code approved_devices')
+      .lean();
+
+    if (!updated) {
+      throw new AppError('Student not found', 404, ERROR_CODES.STUDENT_NOT_FOUND_404);
+    }
+
+    deviceWhitelistCache.delete(`device_whitelist:${studentId}`);
+
+    return {
+      success: true,
+      studentId,
+      approvedDevices: []
+    };
   }
 
   /**

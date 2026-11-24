@@ -256,6 +256,16 @@ adminUsersRouter.patch(
 );
 
 adminUsersRouter.delete(
+  '/students/:studentId/devices/:deviceUuid',
+  authController.revokeStudentDevice
+);
+
+adminUsersRouter.delete(
+  '/students/:studentId/devices',
+  authController.revokeAllStudentDevices
+);
+
+adminUsersRouter.delete(
   '/students/:studentId',
   authController.permanentlyDeleteStudent
 );

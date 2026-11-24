@@ -43,12 +43,18 @@ import { QuestionGraderFactory } from '../factories/question-grader.factory';
 import { MonotonicTimingAuditStrategy } from '../strategies/monotonic-timing-audit.strategy';
 import { QuizPassedXpStrategy } from '../strategies/xp-calculation.strategy';
 import { validateAndNormalizeYouTubeUrl } from '../utils/youtube-url.util';
+import { findMatchingParentUserIds } from '../../../common/utils/parent-lookup.util';
 
 export interface IStartAssessmentResponse {
   assessment: Partial<IAssessmentDocument>;
+  submissionId: string;
   idempotencyKey: string;
   attemptNumber: number;
   serverStartedAt: Date;
+  isResumed: boolean;
+  savedMcqAnswers: Record<string, number>;
+  savedTextAnswers: Record<string, string>;
+  savedSolutionImages: Array<{ questionId?: string; imageUrl: string; rotationDeg?: number; sizeKb?: number }>;
 }
 
 const ARABIC_CHAR_REGEX = /[\u0600-\u06FF]/;
@@ -207,8 +213,8 @@ export interface ISyncSubmissionResponse {
   idempotencyKey: string;
   syncQueueStatus: string;
   resultVisibility: string;
-  mcqAutoScore: number;
-  finalTotalScore: number;
+  mcqAutoScore: number | null;
+  finalTotalScore: number | null;
   isSuspiciousFastSolve: boolean;
   clockTamperDetected: boolean;
   xpAwarded: number;
@@ -271,6 +277,7 @@ export class AssessmentsService {
       graph_calculator: dto.graph_calculator,
       reference_sheet_url: dto.reference_sheet_url ?? null,
       has_essay_questions: hasEssayQuestions,
+      requires_teacher_review: dto.requires_teacher_review ?? (hasEssayQuestions || dto.assessment_type === 'HOMEWORK'),
       total_points: totalPoints,
       xp_reward: dto.xp_reward,
       is_published: dto.is_published !== undefined ? dto.is_published : (sanitizedQuestions.length > 0),
@@ -747,6 +754,7 @@ export class AssessmentsService {
     }
 
     const serverStartedAt = new Date();
+    const isResumed = Boolean(submission);
 
     if (!submission) {
       // Check maximum attempts (Strict Max Attempts Guard - 403 Forbidden)
@@ -826,12 +834,230 @@ export class AssessmentsService {
         }
       : sanitizedAssessment;
 
+    const savedMcqAnswers: Record<string, number> = {};
+    for (const ans of (submission.mcq_answers || []) as any[]) {
+      if (ans?.question_id !== undefined && ans.selected_option_index !== undefined && ans.selected_option_index !== null) {
+        savedMcqAnswers[ans.question_id.toString()] = Number(ans.selected_option_index);
+      }
+    }
+    const savedTextAnswers: Record<string, string> = {};
+    for (const ans of (submission.text_answers || []) as any[]) {
+      if (ans?.question_id !== undefined && typeof ans.text_answer === 'string') {
+        savedTextAnswers[ans.question_id.toString()] = ans.text_answer;
+      }
+    }
+    const savedSolutionImages = ((submission.uploaded_solution_imgs || []) as any[]).map((img) => ({
+      questionId: img.question_id ? img.question_id.toString() : undefined,
+      imageUrl: img.image_url,
+      rotationDeg: Number(img.rotation_deg ?? 0) || 0,
+      sizeKb: img.size_kb
+    }));
+
     return {
       assessment: (normalizedAssessment as unknown) as Partial<IAssessmentDocument>,
+      submissionId: submission._id.toString(),
       idempotencyKey: submission.idempotency_key,
       attemptNumber: submission.attempt_number,
-      serverStartedAt: submission.server_started_at || serverStartedAt
+      serverStartedAt: submission.server_started_at || serverStartedAt,
+      isResumed,
+      savedMcqAnswers,
+      savedTextAnswers,
+      savedSolutionImages
     };
+  }
+
+  /**
+   * Resolves and caches the assessment answer key payload used by auto-grading and draft saving.
+   */
+  private async getOrLoadAssessmentAnswerKeyPayload(assessmentId: string): Promise<IExtendedAssessmentPayload> {
+    let cachedPayload = assessmentAnswerKeyCache.get(assessmentId) as IExtendedAssessmentPayload | undefined;
+    if (cachedPayload) {
+      return cachedPayload;
+    }
+
+    const assessment = await AssessmentModel.findById(assessmentId)
+      .select('+questions.correct_option_index +questions.accepted_answers +questions.model_answer_text')
+      .lean();
+
+    if (!assessment) {
+      throw new AppError('Assessment not found', 404, ERROR_CODES.ASSESSMENT_NOT_FOUND_404);
+    }
+
+    cachedPayload = {
+      assessmentId: assessment._id.toString(),
+      unitPackageId: assessment.unit_package_id ? assessment.unit_package_id.toString() : null,
+      assessmentType: assessment.assessment_type,
+      minExpectedSolveSec: assessment.min_expected_solve_sec,
+      timeLimitMinutes: assessment.time_limit_minutes || 30,
+      totalPoints: assessment.total_points,
+      xpReward: assessment.xp_reward,
+      hasEssayQuestions: assessment.has_essay_questions,
+      requiresTeacherReview: !!assessment.requires_teacher_review,
+      titleAr: assessment.title_ar,
+      titleEn: assessment.title_en,
+      isMultiModule: !!assessment.is_multi_module,
+      module1TimeMinutes: assessment.module_1_time_minutes ?? undefined,
+      module2TimeMinutes: assessment.module_2_time_minutes ?? undefined,
+      questions: assessment.questions.map((q) => ({
+        questionId: q._id ? (q._id as Types.ObjectId).toString() : '',
+        questionType: q.question_type,
+        correctOptionIndex: q.correct_option_index,
+        acceptedAnswers: q.accepted_answers || [],
+        modelAnswerText: q.model_answer_text || '',
+        points: q.points,
+        moduleIndex: (q.module_index as 1 | 2) || 1
+      }))
+    };
+
+    assessmentAnswerKeyCache.set(assessmentId, cachedPayload);
+    return cachedPayload;
+  }
+
+  /**
+   * Auto-grades supplied MCQ and INPUT_TEXT answers against the assessment answer key.
+   */
+  private autoGradeAnswers(
+    cachedPayload: IExtendedAssessmentPayload,
+    mcqInputs: Array<{ question_id: string; selected_option_index: number }> = [],
+    textInputs: Array<{ question_id: string; text_answer: string }> = []
+  ): {
+    gradedMcqAnswers: IMcqAnswer[];
+    gradedTextAnswers: ITextAnswer[];
+    mcqAutoScore: number;
+    textAutoScore: number;
+    totalAutoScore: number;
+  } {
+    const questionLookup = new Map(cachedPayload.questions.map((q) => [q.questionId, q]));
+    const mcqGrader = QuestionGraderFactory.getGrader('MCQ');
+    const textGrader = QuestionGraderFactory.getGrader('INPUT_TEXT');
+
+    let mcqAutoScore = 0;
+    const gradedMcqAnswers: IMcqAnswer[] = mcqInputs.map((ans) => {
+      const q = questionLookup.get(ans.question_id);
+      if (!q) {
+        return {
+          question_id: new Types.ObjectId(ans.question_id),
+          selected_option_index: ans.selected_option_index,
+          is_correct: false,
+          points_earned: 0
+        };
+      }
+      const gradeRes = mcqGrader.grade(q, { selectedOptionIndex: ans.selected_option_index });
+      mcqAutoScore += gradeRes.pointsEarned;
+      return {
+        question_id: new Types.ObjectId(ans.question_id),
+        selected_option_index: ans.selected_option_index,
+        is_correct: gradeRes.isCorrect,
+        points_earned: gradeRes.pointsEarned
+      };
+    });
+
+    let textAutoScore = 0;
+    const gradedTextAnswers: ITextAnswer[] = textInputs.map((ans) => {
+      const q = questionLookup.get(ans.question_id);
+      if (!q) {
+        return {
+          question_id: new Types.ObjectId(ans.question_id),
+          text_answer: ans.text_answer,
+          is_correct: false,
+          points_earned: 0
+        };
+      }
+      const gradeRes = textGrader.grade(q, { textAnswer: ans.text_answer });
+      textAutoScore += gradeRes.pointsEarned;
+      return {
+        question_id: new Types.ObjectId(ans.question_id),
+        text_answer: ans.text_answer,
+        is_correct: gradeRes.isCorrect,
+        points_earned: gradeRes.pointsEarned
+      };
+    });
+
+    return {
+      gradedMcqAnswers,
+      gradedTextAnswers,
+      mcqAutoScore,
+      textAutoScore,
+      totalAutoScore: mcqAutoScore + textAutoScore
+    };
+  }
+
+  /**
+   * Saves in-progress draft answers on the active IN_PROGRESS stub so server-side timeout
+   * or device switching never loses answered questions.
+   */
+  async saveDraftAnswers(
+    studentId: string,
+    assessmentId: string,
+    payload: {
+      idempotency_key?: string;
+      mcq_answers?: Array<{ question_id: string; selected_option_index: number }>;
+      text_answers?: Array<{ question_id: string; text_answer: string }>;
+      uploaded_solution_imgs?: Array<{ question_id?: string; image_url: string; size_kb?: number; rotation_deg?: number }>;
+      elapsed_time_sec?: number;
+    }
+  ): Promise<{ saved: boolean; submissionId?: string }> {
+    if (!Types.ObjectId.isValid(assessmentId) || !Types.ObjectId.isValid(studentId)) {
+      return { saved: false };
+    }
+
+    const query: Record<string, any> = {
+      assessment_id: new Types.ObjectId(assessmentId),
+      student_id: new Types.ObjectId(studentId),
+      sync_queue_status: 'IN_PROGRESS'
+    };
+    if (payload.idempotency_key) {
+      query.idempotency_key = payload.idempotency_key;
+    }
+
+    const activeStub = await SubmissionModel.findOne(query);
+    if (!activeStub) {
+      return { saved: false };
+    }
+
+    const cachedPayload = await this.getOrLoadAssessmentAnswerKeyPayload(assessmentId);
+    const validMcq = (payload.mcq_answers || []).filter(
+      (a) => a && a.question_id && Types.ObjectId.isValid(a.question_id)
+    );
+    const validText = (payload.text_answers || []).filter(
+      (a) => a && a.question_id && Types.ObjectId.isValid(a.question_id)
+    );
+
+    const { gradedMcqAnswers, gradedTextAnswers, totalAutoScore } = this.autoGradeAnswers(
+      cachedPayload,
+      validMcq,
+      validText
+    );
+
+    const safeImgs = (payload.uploaded_solution_imgs || [])
+      .filter((img) => img && typeof img.image_url === 'string' && img.image_url.trim())
+      .map((img) => ({
+        question_id: img.question_id && Types.ObjectId.isValid(img.question_id) ? new Types.ObjectId(img.question_id) : undefined,
+        image_url: img.image_url,
+        size_kb: img.size_kb,
+        rotation_deg: img.rotation_deg ?? 0
+      }));
+
+    const elapsedSec = Math.max(
+      Number(activeStub.elapsed_time_sec) || 0,
+      Math.max(0, Math.round(Number(payload.elapsed_time_sec) || 0))
+    );
+
+    await SubmissionModel.updateOne(
+      { _id: activeStub._id, sync_queue_status: 'IN_PROGRESS' },
+      {
+        $set: {
+          mcq_answers: gradedMcqAnswers,
+          text_answers: gradedTextAnswers,
+          uploaded_solution_imgs: safeImgs,
+          mcq_auto_score: totalAutoScore,
+          final_total_score: totalAutoScore,
+          elapsed_time_sec: elapsedSec
+        }
+      }
+    );
+
+    return { saved: true, submissionId: activeStub._id.toString() };
   }
 
   /**
@@ -844,46 +1070,7 @@ export class AssessmentsService {
     assessmentId: string,
     dto: SubmissionSyncDto
   ): Promise<ISyncSubmissionResponse> {
-    // 1. RAM-First Cache Shield: Retrieve answer key from LRU cache
-    let cachedPayload = assessmentAnswerKeyCache.get(assessmentId) as IExtendedAssessmentPayload | undefined;
-
-    if (!cachedPayload) {
-      const assessment = await AssessmentModel.findById(assessmentId)
-        .select('+questions.correct_option_index +questions.accepted_answers +questions.model_answer_text')
-        .lean();
-
-      if (!assessment) {
-        throw new AppError('Assessment not found', 404, ERROR_CODES.ASSESSMENT_NOT_FOUND_404);
-      }
-
-      cachedPayload = {
-        assessmentId: assessment._id.toString(),
-        unitPackageId: assessment.unit_package_id ? assessment.unit_package_id.toString() : null,
-        assessmentType: assessment.assessment_type,
-        minExpectedSolveSec: assessment.min_expected_solve_sec,
-        timeLimitMinutes: assessment.time_limit_minutes || 30,
-        totalPoints: assessment.total_points,
-        xpReward: assessment.xp_reward,
-        hasEssayQuestions: assessment.has_essay_questions,
-        requiresTeacherReview: !!assessment.requires_teacher_review,
-        titleAr: assessment.title_ar,
-        titleEn: assessment.title_en,
-        isMultiModule: !!assessment.is_multi_module,
-        module1TimeMinutes: assessment.module_1_time_minutes ?? undefined,
-        module2TimeMinutes: assessment.module_2_time_minutes ?? undefined,
-        questions: assessment.questions.map((q) => ({
-          questionId: q._id ? (q._id as Types.ObjectId).toString() : '',
-          questionType: q.question_type,
-          correctOptionIndex: q.correct_option_index,
-          acceptedAnswers: q.accepted_answers || [],
-          modelAnswerText: q.model_answer_text || '',
-          points: q.points,
-          moduleIndex: (q.module_index as 1 | 2) || 1
-        }))
-      };
-
-      assessmentAnswerKeyCache.set(assessmentId, cachedPayload);
-    }
+    const cachedPayload = await this.getOrLoadAssessmentAnswerKeyPayload(assessmentId);
 
     // 2. High-Speed Atomic Assessment Processing (Single DB Round-Trip Architecture)
     const serverReceivedAt = new Date();
@@ -915,57 +1102,11 @@ export class AssessmentsService {
     });
 
     // 4. Auto-Grade MCQs & Text Answers via QuestionGraderFactory
-    const questionLookup = new Map(cachedPayload.questions.map((q) => [q.questionId, q]));
-    const mcqGrader = QuestionGraderFactory.getGrader('MCQ');
-
-    let mcqAutoScore = 0;
-    const gradedMcqAnswers: IMcqAnswer[] = (dto.mcq_answers || []).map((ans) => {
-      const q = questionLookup.get(ans.question_id);
-      if (!q) {
-        return {
-          question_id: new Types.ObjectId(ans.question_id),
-          selected_option_index: ans.selected_option_index,
-          is_correct: false,
-          points_earned: 0
-        };
-      }
-
-      const gradeRes = mcqGrader.grade(q, { selectedOptionIndex: ans.selected_option_index });
-      mcqAutoScore += gradeRes.pointsEarned;
-
-      return {
-        question_id: new Types.ObjectId(ans.question_id),
-        selected_option_index: ans.selected_option_index,
-        is_correct: gradeRes.isCorrect,
-        points_earned: gradeRes.pointsEarned
-      };
-    });
-
-    const textGrader = QuestionGraderFactory.getGrader('INPUT_TEXT');
-    let textAutoScore = 0;
-    const gradedTextAnswers: ITextAnswer[] = (dto.text_answers || []).map((ans) => {
-      const q = questionLookup.get(ans.question_id);
-      if (!q) {
-        return {
-          question_id: new Types.ObjectId(ans.question_id),
-          text_answer: ans.text_answer,
-          is_correct: false,
-          points_earned: 0
-        };
-      }
-
-      const gradeRes = textGrader.grade(q, { textAnswer: ans.text_answer });
-      textAutoScore += gradeRes.pointsEarned;
-
-      return {
-        question_id: new Types.ObjectId(ans.question_id),
-        text_answer: ans.text_answer,
-        is_correct: gradeRes.isCorrect,
-        points_earned: gradeRes.pointsEarned
-      };
-    });
-
-    const totalAutoScore = mcqAutoScore + textAutoScore;
+    const { gradedMcqAnswers, gradedTextAnswers, totalAutoScore } = this.autoGradeAnswers(
+      cachedPayload,
+      dto.mcq_answers || [],
+      dto.text_answers || []
+    );
 
     // 5. Result Visibility & Gamification Logic
     // If the quiz contains essay questions, it MUST wait for teacher review.
@@ -1137,21 +1278,12 @@ export class AssessmentsService {
         }
 
         if (studentUser) {
-          const parentQuery: any[] = [{ linked_children: studentUser._id }];
-          if (studentUser.parent_phone) {
-            parentQuery.push({ phone: studentUser.parent_phone });
-            parentQuery.push({ phone_number: studentUser.parent_phone });
-          }
-          const parentUser = await UserModel.findOne({
-            role: ROLES.PARENT,
-            $or: parentQuery
-          }).select('_id').lean();
-
-          if (parentUser) {
+          const matchedParentIds = await findMatchingParentUserIds(studentUser as any);
+          for (const parentId of matchedParentIds) {
             tasks.push(
               notificationDispatchService.dispatchOne(
                 NotificationFactory.createParentSubmissionReceivedAlert({
-                  recipientId: parentUser._id as Types.ObjectId,
+                  recipientId: parentId,
                   studentName: sName,
                   assessmentTitleAr: cachedPayload.titleAr,
                   assessmentTitleEn: cachedPayload.titleEn
@@ -1167,13 +1299,15 @@ export class AssessmentsService {
       }
     }
 
+    const isResultPublished = submission.result_visibility === 'PUBLISHED_TO_STUDENT_AND_PARENT';
+
     return {
       submissionId: (submission._id as Types.ObjectId).toString(),
       idempotencyKey: submission.idempotency_key,
       syncQueueStatus: 'SYNCED_ONLINE',
       resultVisibility: submission.result_visibility,
-      mcqAutoScore: totalAutoScore,
-      finalTotalScore,
+      mcqAutoScore: isResultPublished ? totalAutoScore : null,
+      finalTotalScore: isResultPublished ? finalTotalScore : null,
       isSuspiciousFastSolve: auditResult.isSuspiciousFastSolve,
       clockTamperDetected: auditResult.clockTamperDetected,
       xpAwarded
@@ -1567,10 +1701,13 @@ export class AssessmentsService {
         essayAns = submission.essay_answers[0];
       }
 
-      let isCorrect: boolean | undefined = undefined;
-      let pointsEarned: number | undefined = undefined;
+      let isCorrect: boolean | null | undefined = undefined;
+      let pointsEarned: number | null | undefined = undefined;
 
-      if (isMcq) {
+      if (!isPublished) {
+        isCorrect = null;
+        pointsEarned = null;
+      } else if (isMcq) {
         isCorrect = mcqAns ? !!mcqAns.is_correct : false;
         pointsEarned = isCorrect ? (Number(q.points) || 1) : 0;
       } else if (isInputText) {
@@ -1580,7 +1717,7 @@ export class AssessmentsService {
         if (essayAns) {
           pointsEarned = Math.round((Number(essayAns.points_earned) || 0) * 100) / 100;
           isCorrect = pointsEarned > 0;
-        } else if (isPublished && submission.essay_manual_score !== undefined && submission.essay_manual_score !== null) {
+        } else if (submission.essay_manual_score !== undefined && submission.essay_manual_score !== null) {
           if (totalEssayQuestions === 1) {
             pointsEarned = Math.round((Number(submission.essay_manual_score) || 0) * 100) / 100;
             isCorrect = pointsEarned > 0;
