@@ -27,13 +27,21 @@ assessmentsRouter.post(
   assessmentsController.aiExtractQuestions
 );
 
-// Upload signature for direct client-to-CDN upload (<= 150KB WebP)
-// Target 'question' requires SUPER_ADMIN; Target 'homework' requires STUDENT (enforced in adapter)
+// Upload signature for direct client-to-CDN upload
+// Targets 'question', 'extraction_pdf', 'extraction_image' require SUPER_ADMIN; Target 'homework' requires STUDENT
 assessmentsRouter.get(
   '/upload-signature',
   authenticateJwt,
   deviceLockGuard,
   assessmentsController.getUploadSignature
+);
+
+// Signed fallback download URL for raw extraction source PDFs (Super Admin only)
+assessmentsRouter.get(
+  '/extraction-source-download',
+  authenticateJwt,
+  authorizeRoles(ROLES.SUPER_ADMIN),
+  assessmentsController.getExtractionSourceDownloadUrl
 );
 
 // Start assessment attempt & pre-cache sanitized questions
@@ -111,6 +119,13 @@ adminAssessmentsRouter.post(
   authenticateJwt,
   authorizeRoles(ROLES.SUPER_ADMIN),
   assessmentsController.createAssessment
+);
+
+adminAssessmentsRouter.patch(
+  '/:id/extraction-source',
+  authenticateJwt,
+  authorizeRoles(ROLES.SUPER_ADMIN),
+  assessmentsController.updateExtractionSource
 );
 
 adminAssessmentsRouter.patch(

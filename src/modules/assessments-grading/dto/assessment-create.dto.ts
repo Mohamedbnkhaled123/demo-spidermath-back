@@ -6,8 +6,128 @@ import {
 import {
   ASSESSMENT_TYPES,
   QUESTION_TYPES,
-  GRAPH_CALCULATORS
+  GRAPH_CALCULATORS,
+  IExtractionSource
 } from '../../../models/assessment.model';
+
+const isSafeRemoteHttpUrl = (val: string): boolean => {
+  const trimmed = (val || '').trim();
+  if (!trimmed || trimmed.length > 2048 || /^data:/i.test(trimmed)) return false;
+  return /^https?:\/\/[^\s]+$/i.test(trimmed);
+};
+
+export const extractionSourceDtoSchema = z
+  .object({
+    file_url: z.string().trim().max(2048).optional(),
+    fileUrl: z.string().trim().max(2048).optional(),
+    file_urls: z.array(z.string().trim().max(2048)).max(10).optional(),
+    fileUrls: z.array(z.string().trim().max(2048)).max(10).optional(),
+    file_names: z.array(z.string().trim().max(255)).max(10).optional(),
+    fileNames: z.array(z.string().trim().max(255)).max(10).optional(),
+    public_id: z.string().trim().max(512).nullable().optional(),
+    publicId: z.string().trim().max(512).nullable().optional(),
+    public_ids: z.array(z.string().trim().max(512)).max(10).optional(),
+    publicIds: z.array(z.string().trim().max(512)).max(10).optional(),
+    resource_type: z.enum(['raw', 'image']).optional(),
+    resourceType: z.enum(['raw', 'image']).optional(),
+    file_name: z.string().trim().max(255).optional(),
+    fileName: z.string().trim().max(255).optional(),
+    file_type: z.enum(['pdf', 'image']).optional(),
+    fileType: z.enum(['pdf', 'image']).optional(),
+    page_number: z.coerce.number().int().min(1).optional(),
+    pageNumber: z.coerce.number().int().min(1).optional(),
+    total_pages: z.coerce.number().int().min(1).optional(),
+    totalPages: z.coerce.number().int().min(1).optional(),
+    updated_at: z.union([z.string(), z.date()]).nullable().optional(),
+    updatedAt: z.union([z.string(), z.date()]).nullable().optional()
+  })
+  .superRefine((data, ctx) => {
+    const primaryUrl = (data.file_url || data.fileUrl || '').trim();
+    const urlsList = (data.file_urls || data.fileUrls || []).map((u) => u.trim()).filter(Boolean);
+    const effectivePrimary = primaryUrl || urlsList[0] || '';
+
+    if (!isSafeRemoteHttpUrl(effectivePrimary)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'extraction_source.file_url must be a valid HTTPS URL (Base64 data URIs are not allowed in MongoDB)',
+        path: ['file_url']
+      });
+    }
+
+    for (let i = 0; i < urlsList.length; i++) {
+      const entry = urlsList[i] || '';
+      if (!isSafeRemoteHttpUrl(entry)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'All extraction_source.file_urls entries must be valid HTTPS URLs',
+          path: ['file_urls', i]
+        });
+      }
+    }
+  })
+  .transform((data): IExtractionSource => {
+    const rawUrls = (data.file_urls || data.fileUrls || []).map((u) => u.trim()).filter(Boolean);
+    const primaryUrl = (data.file_url || data.fileUrl || rawUrls[0] || '').trim();
+    const fileType: 'pdf' | 'image' = (data.file_type || data.fileType) === 'image' ? 'image' : 'pdf';
+    const resourceType: 'raw' | 'image' =
+      (data.resource_type || data.resourceType) || (fileType === 'pdf' ? 'raw' : 'image');
+    const rawNames = (data.file_names || data.fileNames || []).map((n) => n.trim()).filter(Boolean);
+    const rawPublicIds = (data.public_ids || data.publicIds || []).map((p) => p.trim()).filter(Boolean);
+    const publicId = (data.public_id ?? data.publicId ?? rawPublicIds[0] ?? null) || null;
+    const totalPages = Math.max(
+      1,
+      Number(data.total_pages ?? data.totalPages ?? (fileType === 'image' && rawUrls.length > 0 ? rawUrls.length : 1)) || 1
+    );
+    const pageNumber = Math.max(1, Math.min(totalPages, Number(data.page_number ?? data.pageNumber ?? 1) || 1));
+    const fileName = (data.file_name || data.fileName || (fileType === 'pdf' ? 'document.pdf' : 'image.webp')).trim();
+
+    return {
+      file_url: primaryUrl,
+      ...(rawUrls.length > 0 ? { file_urls: rawUrls } : {}),
+      ...(rawNames.length > 0 ? { file_names: rawNames } : {}),
+      public_id: publicId,
+      ...(rawPublicIds.length > 0 ? { public_ids: rawPublicIds } : {}),
+      resource_type: resourceType,
+      file_name: fileName,
+      file_type: fileType,
+      page_number: pageNumber,
+      total_pages: totalPages,
+      updated_at: new Date()
+    };
+  });
+
+export const updateExtractionSourcePayloadSchema = z
+  .object({
+    extraction_source: extractionSourceDtoSchema.nullable().optional(),
+    extractionSource: extractionSourceDtoSchema.nullable().optional()
+  })
+  .passthrough()
+  .superRefine((body, ctx) => {
+    const hasExplicitEnvelope =
+      body.extraction_source !== undefined || body.extractionSource !== undefined;
+    const hasRootSourceFields = Boolean(
+      (body as any).file_url ||
+      (body as any).fileUrl ||
+      Array.isArray((body as any).file_urls) ||
+      Array.isArray((body as any).fileUrls)
+    );
+    if (!hasExplicitEnvelope && !hasRootSourceFields) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'extraction_source payload is required (pass null explicitly to clear)',
+        path: ['extraction_source']
+      });
+    }
+  })
+  .transform((body): IExtractionSource | null => {
+    if (body.extraction_source !== undefined) {
+      return body.extraction_source;
+    }
+    if (body.extractionSource !== undefined) {
+      return body.extractionSource;
+    }
+    return extractionSourceDtoSchema.parse(body);
+  });
 
 export const questionItemDtoSchema = z
   .object({
@@ -192,6 +312,8 @@ export const createAssessmentBaseSchema = z.object({
   calculatorType: z.string().optional(),
   reference_sheet_url: z.string().nullable().optional(),
   referenceSheetUrl: z.string().nullable().optional(),
+  extraction_source: extractionSourceDtoSchema.nullable().optional(),
+  extractionSource: extractionSourceDtoSchema.nullable().optional(),
   requires_teacher_review: z.boolean().optional(),
   requiresTeacherReview: z.boolean().optional(),
   requires_review: z.boolean().optional(),
@@ -234,6 +356,9 @@ export const createAssessmentDtoSchema = createAssessmentBaseSchema
   const availableUntil = data.available_until ?? data.availableUntil ?? null;
   const calc = (data.graph_calculator === 'DESMOS' || data.calculator_mode === 'DESMOS' || data.calculatorType === 'DESMOS') ? 'DESMOS' : 'NONE';
   const referenceSheetUrl = data.reference_sheet_url ?? data.referenceSheetUrl ?? null;
+  const extractionSource = data.extraction_source !== undefined
+    ? data.extraction_source
+    : (data.extractionSource !== undefined ? data.extractionSource : null);
   const isPlacement = data.is_placement_test ?? data.isPlacementTest ?? false;
   const isFree = assessmentType === 'HOMEWORK' ? false : (data.is_free ?? data.isFree ?? false);
   const isPublished = data.is_published ?? data.isPublished ?? true;
@@ -264,6 +389,7 @@ export const createAssessmentDtoSchema = createAssessmentBaseSchema
     available_until: availableUntil,
     graph_calculator: calc,
     reference_sheet_url: referenceSheetUrl,
+    extraction_source: extractionSource,
     has_essay_questions: hasEssayQuestions,
     requires_teacher_review: requiresTeacherReview,
     total_points: totalPoints,

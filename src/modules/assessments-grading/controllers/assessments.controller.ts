@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { AssessmentsService } from '../services/assessments.service';
 import { AiQuestionExtractionService } from '../services/ai-question-extraction.service';
 import { CloudinarySignedUploadAdapter, UploadTargetType } from '../adapters/cloudinary-signed-upload.adapter';
-import { createAssessmentDtoSchema } from '../dto/assessment-create.dto';
+import { createAssessmentDtoSchema, updateExtractionSourcePayloadSchema } from '../dto/assessment-create.dto';
 import { updateAssessmentDtoSchema } from '../dto/assessment-update.dto';
 import { submissionSyncDtoSchema } from '../dto/submission-sync.dto';
 import { AppError } from '../../../common/utils/app-error.util';
@@ -16,15 +16,21 @@ export class AssessmentsController {
   ) {}
 
   /**
-   * Issues signed Cloudinary parameters for direct client-to-CDN upload (<= 150KB WebP)
-   * GET /api/v1/assessments/upload-signature?target=question|homework
+   * Issues signed Cloudinary parameters for direct client-to-CDN upload
+   * GET /api/v1/assessments/upload-signature?target=question|homework|extraction_pdf|extraction_image
    */
   getUploadSignature = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const target = req.query.target as UploadTargetType;
-      if (!target || (target !== 'question' && target !== 'homework')) {
+      const allowedTargets: UploadTargetType[] = [
+        'question',
+        'homework',
+        'extraction_pdf',
+        'extraction_image'
+      ];
+      if (!target || !allowedTargets.includes(target)) {
         throw new AppError(
-          'Query param "target" must be either "question" or "homework"',
+          'Query param "target" must be one of "question", "homework", "extraction_pdf", or "extraction_image"',
           400,
           ERROR_CODES.BAD_REQUEST_400
         );
@@ -34,6 +40,64 @@ export class AssessmentsController {
       res.status(200).json({
         success: true,
         data: signatureData
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  /**
+   * Issues a short-lived signed Cloudinary API download URL for an extraction source raw file,
+   * or streams the signed raw bytes directly when stream=1 (CORS-safe fallback for SUPER_ADMIN).
+   * GET /api/v1/assessments/extraction-source-download?publicId=...(&stream=1)
+   */
+  getExtractionSourceDownloadUrl = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const publicId = String(req.query.publicId || '').trim();
+      if (!publicId) {
+        throw new AppError(
+          'Query param "publicId" is required',
+          400,
+          ERROR_CODES.BAD_REQUEST_400
+        );
+      }
+
+      const shouldStream =
+        req.query.stream === '1' ||
+        req.query.stream === 'true';
+
+      if (shouldStream) {
+        const buffer = await CloudinarySignedUploadAdapter.fetchSignedRawAssetBuffer(publicId);
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        res.status(200).send(buffer);
+        return;
+      }
+
+      const downloadUrl = CloudinarySignedUploadAdapter.generateRawDownloadUrl(publicId);
+      res.status(200).json({
+        success: true,
+        data: { downloadUrl }
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  /**
+   * Syncs lightweight extraction source metadata (Cloudinary URL + page state) for cross-device continuity
+   * PATCH /api/v1/admin/assessments/:id/extraction-source
+   */
+  updateExtractionSource = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const parsedSource = updateExtractionSourcePayloadSchema.parse(req.body || {});
+      const result = await this.assessmentsService.updateExtractionSource(
+        req.params.id as string,
+        parsedSource
+      );
+      res.status(200).json({
+        success: true,
+        data: result
       });
     } catch (error) {
       next(error);

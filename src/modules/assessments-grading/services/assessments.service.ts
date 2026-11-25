@@ -3,8 +3,10 @@ import mongoose, { Types } from 'mongoose';
 import {
   AssessmentModel,
   IAssessmentDocument,
+  IExtractionSource,
   IQuestionItem
 } from '../../../models/assessment.model';
+import { CloudinarySignedUploadAdapter } from '../adapters/cloudinary-signed-upload.adapter';
 import {
   SubmissionModel,
   IMcqAnswer,
@@ -276,6 +278,7 @@ export class AssessmentsService {
       available_until: dto.available_until ? new Date(dto.available_until) : null,
       graph_calculator: dto.graph_calculator,
       reference_sheet_url: dto.reference_sheet_url ?? null,
+      extraction_source: dto.extraction_source ?? null,
       has_essay_questions: hasEssayQuestions,
       requires_teacher_review: dto.requires_teacher_review ?? (hasEssayQuestions || dto.assessment_type === 'HOMEWORK'),
       total_points: totalPoints,
@@ -347,11 +350,92 @@ export class AssessmentsService {
    * If submissionsCount > 0: Block structural additions/deletions (400 ASSESSMENT_LOCKED_STRUCTURAL_CHANGE)
    * while allowing non-breaking typo fixes. If MCQ correct_option_index changed, trigger atomic auto-regrade.
    */
+  private cloneExtractionSource(source: IExtractionSource | null | undefined): IExtractionSource | null {
+    if (!source) return null;
+    const plain: any =
+      typeof (source as any).toObject === 'function'
+        ? (source as any).toObject({ depopulate: true, getters: false, virtuals: false })
+        : { ...source };
+    if (!plain || typeof plain !== 'object') return null;
+    return {
+      file_url: plain.file_url,
+      ...(Array.isArray(plain.file_urls) ? { file_urls: [...plain.file_urls] } : {}),
+      ...(Array.isArray(plain.file_names) ? { file_names: [...plain.file_names] } : {}),
+      public_id: plain.public_id ?? null,
+      ...(Array.isArray(plain.public_ids) ? { public_ids: [...plain.public_ids] } : {}),
+      resource_type: plain.resource_type,
+      file_name: plain.file_name,
+      file_type: plain.file_type,
+      page_number: plain.page_number,
+      total_pages: plain.total_pages,
+      updated_at: plain.updated_at ?? null
+    };
+  }
+
+  private collectExtractionPublicIds(source: IExtractionSource | null | undefined): string[] {
+    const plain = this.cloneExtractionSource(source);
+    if (!plain) return [];
+    const ids: string[] = [];
+    if (plain.public_id) ids.push(plain.public_id);
+    if (Array.isArray(plain.public_ids)) {
+      for (const id of plain.public_ids) {
+        if (id) ids.push(id);
+      }
+    }
+    return Array.from(new Set(ids));
+  }
+
+  private scheduleRemovedExtractionAssetCleanup(
+    previous: IExtractionSource | null | undefined,
+    next: IExtractionSource | null | undefined
+  ): void {
+    const prevPlain = this.cloneExtractionSource(previous);
+    const prevIds = this.collectExtractionPublicIds(prevPlain);
+    if (prevIds.length === 0) return;
+    const nextIds = new Set(this.collectExtractionPublicIds(next));
+    const removedIds = prevIds.filter((id) => !nextIds.has(id));
+    if (removedIds.length === 0) return;
+    const resourceType: 'raw' | 'image' =
+      prevPlain?.resource_type === 'image' || prevPlain?.file_type === 'image' ? 'image' : 'raw';
+    void CloudinarySignedUploadAdapter.deleteExtractionAssets(removedIds, resourceType);
+  }
+
+  /**
+   * Lightweight teacher-only sync for assessment extraction source metadata (PDF/images on Cloudinary).
+   * Works even before questions are added and never stores binary data in MongoDB.
+   */
+  async updateExtractionSource(
+    assessmentId: string,
+    extractionSource: IExtractionSource | null
+  ): Promise<{ id: string; extraction_source: IExtractionSource | null }> {
+    if (!Types.ObjectId.isValid(assessmentId)) {
+      throw new AppError('Invalid assessment ID', 400, ERROR_CODES.BAD_REQUEST_400);
+    }
+
+    const existing = await AssessmentModel.findById(assessmentId).select('+extraction_source');
+    if (!existing) {
+      throw new AppError('Assessment not found', 404, ERROR_CODES.ASSESSMENT_NOT_FOUND_404);
+    }
+
+    const previousSource = this.cloneExtractionSource(existing.extraction_source);
+    existing.extraction_source = extractionSource;
+    await existing.save();
+
+    this.scheduleRemovedExtractionAssetCleanup(previousSource, extractionSource);
+
+    return {
+      id: existing._id.toString(),
+      extraction_source: this.cloneExtractionSource(existing.extraction_source)
+    };
+  }
+
   async updateAssessment(_adminId: string, assessmentId: string, dto: UpdateAssessmentDto): Promise<IAssessmentDocument> {
-    const assessment = await AssessmentModel.findById(assessmentId).select('+questions.correct_option_index +questions.accepted_answers');
+    const assessment = await AssessmentModel.findById(assessmentId).select('+questions.correct_option_index +questions.accepted_answers +extraction_source');
     if (!assessment) {
       throw new AppError('Assessment not found', 404, ERROR_CODES.ASSESSMENT_NOT_FOUND_404);
     }
+
+    const previousExtractionSource = this.cloneExtractionSource(assessment.extraction_source);
 
     const submissionsCount = await SubmissionModel.countDocuments({ assessment_id: assessment._id });
 
@@ -393,6 +477,7 @@ export class AssessmentsService {
       if (dto.available_until !== undefined) assessment.available_until = dto.available_until ? new Date(dto.available_until) : null;
       if (dto.graph_calculator !== undefined) assessment.graph_calculator = dto.graph_calculator as any;
       if (dto.reference_sheet_url !== undefined) assessment.reference_sheet_url = dto.reference_sheet_url;
+      if (dto.extraction_source !== undefined) assessment.extraction_source = dto.extraction_source;
       if ((dto as any).is_placement_test !== undefined) assessment.is_placement_test = (dto as any).is_placement_test;
       if ((dto as any).is_free !== undefined) {
         assessment.is_free = assessment.assessment_type === 'HOMEWORK' ? false : !!(dto as any).is_free;
@@ -435,6 +520,9 @@ export class AssessmentsService {
       }
       assessmentAnswerKeyCache.delete(assessmentId);
       publicCmsCache.clear();
+      if (dto.extraction_source !== undefined) {
+        this.scheduleRemovedExtractionAssetCleanup(previousExtractionSource, dto.extraction_source);
+      }
       return assessment;
     }
 
@@ -495,6 +583,7 @@ export class AssessmentsService {
     if (dto.available_until !== undefined) assessment.available_until = dto.available_until ? new Date(dto.available_until) : null;
     if (dto.graph_calculator !== undefined) assessment.graph_calculator = dto.graph_calculator as any;
     if (dto.reference_sheet_url !== undefined) assessment.reference_sheet_url = dto.reference_sheet_url;
+    if (dto.extraction_source !== undefined) assessment.extraction_source = dto.extraction_source;
     if (dto.xp_reward !== undefined) assessment.xp_reward = dto.xp_reward;
     if (dto.is_published !== undefined) {
       assessment.is_published = dto.is_published;
@@ -518,6 +607,9 @@ export class AssessmentsService {
     }
     assessmentAnswerKeyCache.delete(assessmentId);
     publicCmsCache.clear();
+    if (dto.extraction_source !== undefined) {
+      this.scheduleRemovedExtractionAssetCleanup(previousExtractionSource, dto.extraction_source);
+    }
 
     // Trigger atomic background re-grading pass if any MCQ answer key changed
     if (correctOptionIndexChanged) {
@@ -1318,7 +1410,11 @@ export class AssessmentsService {
    * Deletes an assessment and decrements quizzes_count on parent unit package
    */
   async deleteAssessment(assessmentId: string): Promise<void> {
-    const assessment = await AssessmentModel.findByIdAndDelete(assessmentId);
+    const deleteQuery = AssessmentModel.findByIdAndDelete(assessmentId);
+    const assessment =
+      deleteQuery && typeof (deleteQuery as any).select === 'function'
+        ? await (deleteQuery as any).select('+extraction_source')
+        : await deleteQuery;
     if (!assessment) {
       throw new AppError('Assessment not found', 404, ERROR_CODES.ASSESSMENT_NOT_FOUND_404);
     }
@@ -1331,6 +1427,7 @@ export class AssessmentsService {
       });
     }
 
+    this.scheduleRemovedExtractionAssetCleanup(assessment.extraction_source, null);
     assessmentAnswerKeyCache.delete(assessmentId);
     publicCmsCache.clear();
   }
@@ -1450,11 +1547,11 @@ export class AssessmentsService {
       .sort({ createdAt: -1 });
 
     if (!isSuperAdmin) {
-      queryBuilder.select('-questions.correct_option_index -questions.accepted_answers -questions.model_answer_text -questions.youtube_solution_url');
+      queryBuilder.select('-questions.correct_option_index -questions.accepted_answers -questions.model_answer_text -questions.youtube_solution_url -extraction_source');
       return (await queryBuilder.lean()) as any;
     }
 
-    queryBuilder.select('+questions.correct_option_index +questions.accepted_answers +questions.model_answer_text +questions.youtube_solution_url');
+    queryBuilder.select('+questions.correct_option_index +questions.accepted_answers +questions.model_answer_text +questions.youtube_solution_url +extraction_source');
     const assessmentDocs = await queryBuilder.lean();
     if (assessmentDocs.length === 0) return [];
 
@@ -1478,9 +1575,9 @@ export class AssessmentsService {
     const queryBuilder = AssessmentModel.findById(id);
 
     if (isSuperAdmin) {
-      queryBuilder.select('+questions.correct_option_index +questions.accepted_answers +questions.model_answer_text +questions.youtube_solution_url');
+      queryBuilder.select('+questions.correct_option_index +questions.accepted_answers +questions.model_answer_text +questions.youtube_solution_url +extraction_source');
     } else {
-      queryBuilder.select('-questions.correct_option_index -questions.accepted_answers -questions.model_answer_text -questions.youtube_solution_url');
+      queryBuilder.select('-questions.correct_option_index -questions.accepted_answers -questions.model_answer_text -questions.youtube_solution_url -extraction_source');
     }
 
     const assessment = await queryBuilder.lean();

@@ -272,8 +272,10 @@ export class UnitsService {
       assessmentsFilter['questions.0'] = { $exists: true };
     }
     const assessmentQuery = AssessmentModel.find(assessmentsFilter).sort({ createdAt: 1 });
-    if (!isSuperAdmin) {
-      assessmentQuery.select('-questions.correct_option_index -questions.accepted_answers -questions.model_answer_text -questions.youtube_solution_url');
+    if (isSuperAdmin) {
+      assessmentQuery.select('+extraction_source');
+    } else {
+      assessmentQuery.select('-questions.correct_option_index -questions.accepted_answers -questions.model_answer_text -questions.youtube_solution_url -extraction_source');
     }
     const assessments = await assessmentQuery.lean();
 

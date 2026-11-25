@@ -38,6 +38,20 @@ export interface IQuestionItem {
   youtube_solution_url?: string | null; // Unprotected YouTube solution URL (select: false)
 }
 
+export interface IExtractionSource {
+  file_url: string;
+  file_urls?: string[];
+  file_names?: string[];
+  public_id?: string | null;
+  public_ids?: string[];
+  resource_type?: 'raw' | 'image';
+  file_name: string;
+  file_type: 'pdf' | 'image';
+  page_number: number;
+  total_pages: number;
+  updated_at?: Date | null;
+}
+
 export interface IAssessment {
   unit_package_id?: Types.ObjectId | null;
   lecture_id?: Types.ObjectId | null;
@@ -62,6 +76,8 @@ export interface IAssessment {
 
   graph_calculator: GraphCalculatorType;
   reference_sheet_url?: string | null;
+  // Teacher-only lightweight cloud metadata for AI extraction source (PDF/images on Cloudinary, never binary in DB)
+  extraction_source?: IExtractionSource | null;
   has_essay_questions: boolean;
   requires_teacher_review?: boolean;
   total_points: number;
@@ -131,6 +147,64 @@ const QuestionItemSchema = new Schema<IQuestionItem>(
     }
   },
   { _id: true }
+);
+
+const ExtractionSourceSchema = new Schema<IExtractionSource>(
+  {
+    file_url: {
+      type: String,
+      required: true,
+      trim: true
+    },
+    file_urls: {
+      type: [String],
+      default: undefined
+    },
+    file_names: {
+      type: [String],
+      default: undefined
+    },
+    public_id: {
+      type: String,
+      default: null,
+      trim: true
+    },
+    public_ids: {
+      type: [String],
+      default: undefined
+    },
+    resource_type: {
+      type: String,
+      enum: ['raw', 'image'],
+      default: 'raw'
+    },
+    file_name: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 255
+    },
+    file_type: {
+      type: String,
+      enum: ['pdf', 'image'],
+      required: true
+    },
+    page_number: {
+      type: Number,
+      default: 1,
+      min: 1
+    },
+    total_pages: {
+      type: Number,
+      default: 1,
+      min: 1
+    },
+    updated_at: {
+      type: Date,
+      default: () => new Date()
+    }
+  },
+  { _id: false }
 );
 
 const AssessmentSchema = new Schema<IAssessmentDocument>(
@@ -246,6 +320,11 @@ const AssessmentSchema = new Schema<IAssessmentDocument>(
       type: String,
       default: null,
       trim: true
+    },
+    extraction_source: {
+      type: ExtractionSourceSchema,
+      default: null,
+      select: false
     },
     has_essay_questions: {
       type: Boolean,
