@@ -461,8 +461,18 @@ export class CmsService {
     curriculaTracks?: any[]
   ): Promise<{ activeGrades: string[]; curriculaTracks: any[] }> {
     const payload: any = { active_grades: grades };
+    let normalizedTracks = curriculaTracks;
     if (curriculaTracks && Array.isArray(curriculaTracks)) {
-      payload.curricula_tracks = curriculaTracks;
+      normalizedTracks = curriculaTracks.map((track: any) => ({
+        ...track,
+        grades: Array.isArray(track.grades)
+          ? track.grades.map((g: any, idx: number) => ({
+              ...g,
+              order: typeof g?.order === 'number' && Number.isFinite(g.order) ? g.order : idx + 1
+            }))
+          : []
+      }));
+      payload.curricula_tracks = normalizedTracks;
     }
     // 1. Detect any deleted grades and safely unpublish their units and assessments
     if (curriculaTracks && Array.isArray(curriculaTracks)) {
@@ -503,7 +513,7 @@ export class CmsService {
     publicCmsCache.deleteByPattern(/^units_catalog:/);
     return {
       activeGrades: grades,
-      curriculaTracks: curriculaTracks || CmsService.DEFAULT_TRACKS
+      curriculaTracks: normalizedTracks || CmsService.DEFAULT_TRACKS
     };
   }
 }

@@ -60,6 +60,7 @@ export interface IGradeItem {
   countryCode?: string;
   divisionCode?: string;
   isCustom?: boolean;
+  order?: number;
 }
 
 export interface ICurriculumStageItem {
@@ -897,7 +898,8 @@ const CmsConfigSchema = new Schema<ICmsConfigDocument>(
               stageEn: { type: String },
               countryCode: { type: String },
               divisionCode: { type: String },
-              isCustom: { type: Boolean, default: false }
+              isCustom: { type: Boolean, default: false },
+              order: { type: Number }
             }
           ]
         }
