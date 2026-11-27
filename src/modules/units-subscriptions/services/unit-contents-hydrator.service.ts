@@ -9,7 +9,10 @@ import { UserModel } from '../../../models/user.model';
 import { AppError } from '../../../common/utils/app-error.util';
 import { ERROR_CODES } from '../../../common/constants/error-codes.constant';
 import { isAcademicTrackCompatible } from '../../../common/constants/curriculum-hierarchy.constant';
-import { STUDENT_SAFE_ASSESSMENT_PROJECTION } from '../../assessments-grading/services/assessment-submission.helpers';
+import {
+  ADMIN_FULL_ASSESSMENT_PROJECTION,
+  STUDENT_SAFE_ASSESSMENT_PROJECTION
+} from '../../assessments-grading/services/assessment-submission.helpers';
 
 interface IUnitAccessState {
   isSubscribed: boolean;
@@ -157,7 +160,7 @@ export class UnitContentsHydratorService {
 
     const assessmentQuery = AssessmentModel.find(assessmentsFilter).sort({ createdAt: 1 });
     if (isSuperAdmin) {
-      assessmentQuery.select('+extraction_source');
+      assessmentQuery.select(ADMIN_FULL_ASSESSMENT_PROJECTION);
     } else {
       assessmentQuery.select(STUDENT_SAFE_ASSESSMENT_PROJECTION);
     }

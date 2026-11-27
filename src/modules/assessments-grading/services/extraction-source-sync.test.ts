@@ -10,6 +10,9 @@ import {
 } from '../dto/assessment-create.dto';
 import { updateAssessmentDtoSchema } from '../dto/assessment-update.dto';
 import { AssessmentsService } from './assessments.service';
+import { unitContentsHydratorService } from '../../units-subscriptions/services/unit-contents-hydrator.service';
+import { UnitPackageModel } from '../../../models/unit-package.model';
+import { LectureMaterialModel } from '../../../models/lecture-material.model';
 import { ROLES } from '../../../common/constants/roles.constant';
 
 async function runTests() {
@@ -322,6 +325,58 @@ async function runTests() {
     await service.deleteAssessment(asmId.toString());
     assert.strictEqual(deletedAssetsCalls.length, 2, 'deleteAssessment must schedule Cloudinary cleanup');
     assert.deepStrictEqual(deletedAssetsCalls[1]?.ids, ['spider-math-extraction-sources/new_file.bin']);
+
+    // UnitContentsHydratorService: Super Admin gets full projection (+youtube_solution_url +extraction_source), Student gets sanitized projection
+    const origUnitFindById = (UnitPackageModel as any).findById;
+    const origLecFind = (LectureMaterialModel as any).find;
+    try {
+      const unitId = new Types.ObjectId();
+      (UnitPackageModel as any).findById = () => ({
+        lean: async () => ({
+          _id: unitId,
+          curriculum: 'EGYPTIAN',
+          grade_level: 'SEC_3',
+          academic_term: 'TERM_1',
+          is_published: true
+        })
+      });
+      (LectureMaterialModel as any).find = () => ({
+        sort() { return this; },
+        select() { return this; },
+        lean: async () => []
+      });
+
+      const hydratorSelects: string[] = [];
+      (AssessmentModel as any).find = () => {
+        const chain: any = {
+          sort() { return chain; },
+          select(fields: string) {
+            hydratorSelects.push(fields);
+            return chain;
+          },
+          lean: async () => []
+        };
+        return chain;
+      };
+
+      await unitContentsHydratorService.getUnitCurriculumContents(unitId.toString(), undefined, true);
+      await unitContentsHydratorService.getUnitCurriculumContents(unitId.toString(), undefined, false);
+
+      assert.ok(
+        (hydratorSelects[0] || '').includes('+questions.youtube_solution_url') &&
+          (hydratorSelects[0] || '').includes('+extraction_source'),
+        'Super Admin unit curriculum-contents must include +questions.youtube_solution_url and +extraction_source'
+      );
+      assert.ok(
+        (hydratorSelects[1] || '').includes('-questions.correct_option_index') &&
+          (hydratorSelects[1] || '').includes('-questions.youtube_solution_url') &&
+          (hydratorSelects[1] || '').includes('-extraction_source'),
+        'Student/guest unit curriculum-contents must strictly strip answer keys, solution URLs, and extraction_source'
+      );
+    } finally {
+      (UnitPackageModel as any).findById = origUnitFindById;
+      (LectureMaterialModel as any).find = origLecFind;
+    }
 
     console.log('[PASS] Test 3 Passed: Service extraction source sync, orphan cleanup, and student privacy isolation verified.');
   } finally {
