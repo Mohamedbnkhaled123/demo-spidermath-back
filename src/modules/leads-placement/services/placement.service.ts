@@ -2,11 +2,10 @@ import mongoose, { Types } from 'mongoose';
 import { AssessmentModel } from '../../../models/assessment.model';
 import { PlacementAttemptModel, AcademicLevelBadge } from '../../../models/placement-attempt.model';
 import { LeadModel } from '../../../models/lead.model';
-import { UserModel } from '../../../models/user.model';
 import { CmsConfigModel } from '../../../models/cms-config.model';
 import { AppError } from '../../../common/utils/app-error.util';
 import { ERROR_CODES } from '../../../common/constants/error-codes.constant';
-import { ROLES } from '../../../common/constants/roles.constant';
+import { getSuperAdminId } from '../../../common/utils/admin-lookup.util';
 import { generatePlacementLeadWhatsAppLink } from '../../../common/utils/whatsapp-link.util';
 import { NotificationFactory } from '../../../common/factories/notification.factory';
 import { notificationDispatchService } from '../../gamification-alerts/services/notification-dispatch.service';
@@ -14,6 +13,7 @@ import { PlacementQueryDto } from '../dto/placement-query.dto';
 import { SubmitPlacementDto } from '../dto/submit-placement.dto';
 import { UnlockPlacementDto } from '../dto/unlock-placement.dto';
 import { QuestionGraderFactory } from '../../assessments-grading/factories/question-grader.factory';
+import { STUDENT_START_ASSESSMENT_PROJECTION } from '../../assessments-grading/services/assessment-submission.helpers';
 
 export class PlacementService {
   /**
@@ -31,7 +31,7 @@ export class PlacementService {
       is_placement_test: true,
       is_published: true
     })
-      .select('-questions.correct_option_index -questions.accepted_answers -questions.model_answer_text -questions.youtube_solution_url')
+      .select(STUDENT_START_ASSESSMENT_PROJECTION)
       .lean();
 
     // 2. Fallback to any published quiz for this grade level
@@ -43,7 +43,7 @@ export class PlacementService {
         assessment_type: 'QUIZ',
         is_published: true
       })
-        .select('-questions.correct_option_index -questions.accepted_answers -questions.model_answer_text -questions.youtube_solution_url')
+        .select(STUDENT_START_ASSESSMENT_PROJECTION)
         .lean();
     }
 
@@ -360,11 +360,11 @@ export class PlacementService {
       // Notify Super Admin immediately (DB + Web Push) on new placement lead
       if (mongoose.connection.readyState === 1) {
         try {
-          const superAdmin = await UserModel.findOne({ role: ROLES.SUPER_ADMIN }).select('_id').lean();
-          if (superAdmin) {
+          const superAdminId = await getSuperAdminId();
+          if (superAdminId) {
             await notificationDispatchService.dispatchOne(
               NotificationFactory.createAdminNewLeadAlert({
-                adminId: superAdmin._id as Types.ObjectId,
+                adminId: superAdminId,
                 studentName: dto.fullName.trim(),
                 phone: dto.phone.trim(),
                 gradeLevel: attempt.grade_level,

@@ -8,7 +8,7 @@ export interface IEgyptGovernorate {
   readonly name_ar: string;
 }
 
-export const EGYPT_GOVERNORATES: readonly IEgyptGovernorate[] = [
+const EGYPT_GOVERNORATES: readonly IEgyptGovernorate[] = [
   { code: 'CAIRO', name_en: 'Cairo', name_ar: 'القاهرة' },
   { code: 'GIZA', name_en: 'Giza', name_ar: 'الجيزة' },
   { code: 'ALEXANDRIA', name_en: 'Alexandria', name_ar: 'الإسكندرية' },

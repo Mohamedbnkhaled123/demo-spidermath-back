@@ -10,6 +10,12 @@ import { AppError } from '../../../common/utils/app-error.util';
 import { ERROR_CODES } from '../../../common/constants/error-codes.constant';
 import { PresenceTrackerService, IPresenceStatusResponse } from './presence-tracker.service';
 import { GamificationService } from '../../gamification-alerts/services/gamification.service';
+import { buildActiveSubscriptionFilter } from '../../../common/utils/academic-access.util';
+import { isParentAuthorizedForStudent } from '../../../common/utils/parent-lookup.util';
+import {
+  buildSubmissionMistakeCases,
+  PARENT_REPORT_ASSESSMENT_PROJECTION
+} from '../../assessments-grading/services/assessment-submission.helpers';
 
 export interface IChildSummaryItem {
   studentId: string;
@@ -73,22 +79,16 @@ export class ParentService {
     const children: IChildSummaryItem[] = await Promise.all(
       students.map(async (student) => {
         const studentIdStr = (student._id as Types.ObjectId).toString();
-        const rawPresence = PresenceTrackerService.getPresence(studentIdStr);
-        const lastSeenAt = rawPresence.lastHeartbeatAt || (student as any).last_seen_at || null;
-        const diff = lastSeenAt ? Date.now() - new Date(lastSeenAt).getTime() : Infinity;
-        const isOnline = rawPresence.isOnline || (!!lastSeenAt && diff >= -60 * 1000 && diff < 3 * 60 * 1000);
-        const presence: IPresenceStatusResponse = {
-          ...rawPresence,
-          isOnline,
-          activityType: isOnline && rawPresence.activityType === 'OFFLINE' ? 'IDLE' : rawPresence.activityType,
-          lastSeenAt
-        };
+        const presence = PresenceTrackerService.resolvePresenceWithLastSeen(
+          studentIdStr,
+          (student as any).last_seen_at
+        );
+        const lastSeenAt = presence.lastSeenAt ?? null;
+        const isOnline = presence.isOnline;
         const badgeLevel = GamificationService.calculateBadgeLevel(student.total_xp);
-        const activeUnitsCount = await SubscriptionModel.countDocuments({
-          student_id: student._id,
-          subscription_status: 'ACTIVE',
-          expires_at: { $gt: new Date() }
-        });
+        const activeUnitsCount = await SubscriptionModel.countDocuments(
+          buildActiveSubscriptionFilter({ studentId: student._id as Types.ObjectId })
+        );
 
         return {
           studentId: studentIdStr,
@@ -133,10 +133,8 @@ export class ParentService {
         throw new AppError('Parent account not found', 404, ERROR_CODES.NOT_FOUND_404);
       }
 
-      const isLinked = (parent.linked_children ?? []).some((id) => id.toString() === studentId);
-      const isPhoneMatched = parent.phone && student.parent_phone === parent.phone;
-
-      if (!isLinked && !isPhoneMatched) {
+      const authorized = await isParentAuthorizedForStudent(parentId, student as any, parent as any);
+      if (!authorized) {
         throw new AppError(
           'Unauthorized: You are not authorized to view this student’s report',
           403,
@@ -146,16 +144,12 @@ export class ParentService {
     }
 
     // 1. Live Presence & Last Seen Window
-    const rawPresence = PresenceTrackerService.getPresence(studentId);
-    const lastSeenAt = rawPresence.lastHeartbeatAt || (student as any).last_seen_at || null;
-    const diff = lastSeenAt ? Date.now() - new Date(lastSeenAt).getTime() : Infinity;
-    const isOnline = rawPresence.isOnline || (!!lastSeenAt && diff >= -60 * 1000 && diff < 3 * 60 * 1000);
-    const presence: IPresenceStatusResponse = {
-      ...rawPresence,
-      isOnline,
-      activityType: isOnline && rawPresence.activityType === 'OFFLINE' ? 'IDLE' : rawPresence.activityType,
-      lastSeenAt
-    };
+    const presence = PresenceTrackerService.resolvePresenceWithLastSeen(
+      studentId,
+      (student as any).last_seen_at
+    );
+    const lastSeenAt = presence.lastSeenAt ?? null;
+    const isOnline = presence.isOnline;
 
     // 2. Active Subscriptions
     const subscriptions = await SubscriptionModel.find({
@@ -185,7 +179,7 @@ export class ParentService {
       .populate('unit_package_id', 'title_ar title_en')
       .populate({
         path: 'assessment_id',
-        select: '+questions.correct_option_index +questions.youtube_solution_url',
+        select: PARENT_REPORT_ASSESSMENT_PROJECTION,
         populate: { path: 'unit_package_id', select: 'title_ar title_en' }
       })
       .sort({ createdAt: -1 })
@@ -212,56 +206,12 @@ export class ParentService {
       const status = isInProgress ? 'IN_PROGRESS' : (isPendingReview ? 'PENDING_REVIEW' : 'PUBLISHED');
 
       const questions: any[] = assessment?.questions || [];
-      const questionMap = new Map(questions.map((q: any) => [q._id.toString(), q]));
-      const mcqAnswersMap = new Map<string, any>(
-        (sub.mcq_answers || []).map((ans: any) => [ans.question_id.toString(), ans])
-      );
-
-      const combinedMistakes: any[] = [];
-
-      if (isPublished) {
-        // 1. Check all MCQ questions for errors
-        questions.forEach((q: any, idx: number) => {
-          if (q.question_type === 'MCQ') {
-            const studentAns: any = mcqAnswersMap.get(q._id.toString());
-            const isCorrect = studentAns ? studentAns.is_correct : false;
-
-            if (!isCorrect) {
-              const selectedIdx = studentAns ? studentAns.selected_option_index : null;
-              const selectedText = selectedIdx !== null && selectedIdx !== undefined && q.options[selectedIdx]
-                ? q.options[selectedIdx]
-                : 'لم تتم الإجابة';
-              const correctText = q.correct_option_index !== undefined && q.options[q.correct_option_index]
-                ? q.options[q.correct_option_index]
-                : '';
-
-              combinedMistakes.push({
-                questionId: q._id.toString(),
-                questionOrder: idx + 1,
-                questionPromptText: q.question_text || `السؤال رقم ${idx + 1}`,
-                studentTextAnswer: selectedText,
-                correctAnswerText: correctText,
-                errorNote: `إجابة الطالب: "${selectedText}" — الإجابة الصحيحة: "${correctText}"`,
-                youtubeSolutionUrl: q.youtube_solution_url || null
-              });
-            }
-          }
-        });
-
-        // 2. Add teacher's custom mistake cases (for essay or specific questions)
-        (sub.custom_mistake_cases ?? []).forEach((m: any, mIdx: number) => {
-          const q = m.question_id ? questionMap.get(m.question_id.toString()) : null;
-          combinedMistakes.push({
-            questionId: m.question_id ? m.question_id.toString() : null,
-            questionOrder: q ? questions.findIndex((x: any) => x._id.toString() === m.question_id.toString()) + 1 : (questions.length + mIdx + 1),
-            questionPromptText: q ? q.question_text : 'ملاحظة تصحيح المعلمة',
-            studentTextAnswer: '',
-            correctAnswerText: '',
-            errorNote: m.error_note,
-            youtubeSolutionUrl: m.youtube_solution_url || (q ? q.youtube_solution_url : null)
-          });
-        });
-      }
+      const combinedMistakes = buildSubmissionMistakeCases({
+        questions,
+        submission: sub,
+        isPublished,
+        mode: 'parent_report'
+      });
 
       return {
         submissionId: sub._id.toString(),

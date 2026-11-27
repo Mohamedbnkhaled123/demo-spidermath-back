@@ -11,7 +11,7 @@ import { LeadsFilterDto } from '../dto/leads-filter.dto';
  * ANY -> ARCHIVED
  * FORBIDDEN: CONVERTED_SUBSCRIBER -> NEW
  */
-export function assertValidLeadStatusTransition(currentStatus: LeadStatus, nextStatus: LeadStatus): void {
+function assertValidLeadStatusTransition(currentStatus: LeadStatus, nextStatus: LeadStatus): void {
   if (currentStatus === nextStatus) return;
 
   // Any state can transition to ARCHIVED

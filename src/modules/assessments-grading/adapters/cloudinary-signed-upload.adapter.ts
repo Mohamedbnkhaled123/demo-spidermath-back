@@ -268,6 +268,43 @@ export class CloudinarySignedUploadAdapter {
     }
   }
 
+  /**
+   * Triggers Cloudinary Admin API deletion of all uploaded image resources matching a folder prefix.
+   * Resilient to network/mock environments so maintenance endpoints never crash offline.
+   */
+  static async purgeFolderPrefix(prefix: string): Promise<void> {
+    const cloudName = envConfig.CLOUDINARY_CLOUD_NAME;
+    const apiKey = envConfig.CLOUDINARY_API_KEY;
+    const apiSecret = envConfig.CLOUDINARY_API_SECRET;
+    if (!cloudName || !apiKey || !apiSecret) return;
+
+    const cleanPrefix = (prefix || '').trim();
+    if (!cleanPrefix || cleanPrefix.includes('..')) return;
+
+    try {
+      const authHeader = 'Basic ' + Buffer.from(`${apiKey}:${apiSecret}`).toString('base64');
+      const requestOptions = {
+        hostname: 'api.cloudinary.com',
+        path: `/v1_1/${cloudName}/resources/image/upload?prefix=${encodeURIComponent(cleanPrefix)}`,
+        method: 'DELETE',
+        headers: {
+          Authorization: authHeader
+        }
+      };
+
+      await new Promise<void>((resolve) => {
+        const req = https.request(requestOptions, (res) => {
+          res.on('data', () => {});
+          res.on('end', () => resolve());
+        });
+        req.on('error', () => resolve());
+        req.end();
+      });
+    } catch {
+      // Graceful fallback for offline / mock testing
+    }
+  }
+
   private static buildSignaturePayload(
     folder: string,
     resourceType: CloudinaryResourceType = 'image'

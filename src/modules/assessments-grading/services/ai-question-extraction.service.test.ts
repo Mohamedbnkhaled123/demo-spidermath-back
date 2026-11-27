@@ -157,25 +157,47 @@ async function runTests() {
   assert.equal(parsedItems[1].box_2d, undefined, 'Zero-area box should be safely discarded');
   console.log('[PASS] Test 7 Passed: Gemini adapter normalizes inverted coordinates and safely discards zero-area boxes.');
 
-  // Test 8: Gemini adapter initializes with verified backup key and gemini model by default
-  const defaultAdapter = new (require('../providers/gemini-question-extractor.adapter').GeminiQuestionExtractorAdapter)();
-  assert.ok(defaultAdapter.model === 'gemini-3.5-flash' || defaultAdapter.model === 'gemini-3.5-flash-lite', 'Default model should be gemini-3.5-flash or flash-lite');
-  assert.ok(defaultAdapter.apiKey && defaultAdapter.apiKey.length > 20, 'Default adapter must have a valid backup API key');
-  
-  // Custom invalid key passed in options should throw AppError(400)
-  await assert.rejects(
-    async () => {
-      await defaultAdapter.extractQuestions({
-        imageBase64: 'test_base64_data',
-        mimeType: 'image/webp',
-        mode: 'SMART_HYBRID',
-        apiKey: 'invalid-custom-api-key-12345'
-      });
-    },
-    (err: any) => err instanceof AppError && (err.statusCode === 400 || err.statusCode === 401),
-    'Invalid API key must throw AppError(400 or 401)'
-  );
-  console.log('[PASS] Test 8 Passed: Gemini adapter initializes with verified backup key and validates custom API keys.');
+  // Test 8: Gemini adapter relies solely on process.env.GEMINI_API_KEY with zero hardcoded fallback key
+  const adapterMod = require('../providers/gemini-question-extractor.adapter');
+  assert.equal(adapterMod.BACKUP_GEMINI_API_KEY, undefined, 'Hardcoded BACKUP_GEMINI_API_KEY must be removed');
+
+  const prevEnvKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  try {
+    const unconfiguredAdapter = new adapterMod.GeminiQuestionExtractorAdapter();
+    assert.ok(
+      unconfiguredAdapter.model === 'gemini-3.5-flash' || unconfiguredAdapter.model === 'gemini-3.5-flash-lite',
+      'Default model should be gemini-3.5-flash or flash-lite'
+    );
+    assert.equal(unconfiguredAdapter.apiKey, '', 'Adapter must have empty apiKey when GEMINI_API_KEY is unset');
+
+    await assert.rejects(
+      async () => {
+        await unconfiguredAdapter.extractQuestions({
+          imageBase64: 'test_base64_data',
+          mimeType: 'image/webp',
+          mode: 'SMART_HYBRID'
+        });
+      },
+      (err: any) => err instanceof AppError && err.statusCode === 400,
+      'Missing GEMINI_API_KEY must throw AppError(400)'
+    );
+
+    process.env.GEMINI_API_KEY = 'AIzaSyTestEnvConfiguredKey1234567890';
+    const envAdapter = new adapterMod.GeminiQuestionExtractorAdapter();
+    assert.equal(
+      envAdapter.apiKey,
+      'AIzaSyTestEnvConfiguredKey1234567890',
+      'Adapter must load valid GEMINI_API_KEY from process.env'
+    );
+  } finally {
+    if (prevEnvKey !== undefined) {
+      process.env.GEMINI_API_KEY = prevEnvKey;
+    } else {
+      delete process.env.GEMINI_API_KEY;
+    }
+  }
+  console.log('[PASS] Test 8 Passed: Gemini adapter relies solely on GEMINI_API_KEY and rejects when unset.');
 
   console.log('\nAll AiQuestionExtractionService tests completed successfully!');
 }

@@ -1,5 +1,3 @@
-import https from 'https';
-import { envConfig } from '../../../config/env.config';
 import { UserModel } from '../../../models/user.model';
 import { SubscriptionModel } from '../../../models/subscription.model';
 import { UnitPackageModel } from '../../../models/unit-package.model';
@@ -12,6 +10,7 @@ import { WatchProgressModel } from '../../../models/watch-progress.model';
 import { GamificationLogModel } from '../../../models/gamification-log.model';
 import { NotificationModel } from '../../../models/notification.model';
 import { PlacementAttemptModel } from '../../../models/placement-attempt.model';
+import { CloudinarySignedUploadAdapter } from '../../assessments-grading/adapters/cloudinary-signed-upload.adapter';
 
 export class BackupMaintenanceService {
   /**
@@ -111,38 +110,16 @@ export class BackupMaintenanceService {
     message: string;
     purgedAt: Date;
   }> {
-    const cloudName = envConfig.CLOUDINARY_CLOUD_NAME;
-    const apiKey = envConfig.CLOUDINARY_API_KEY;
-    const apiSecret = envConfig.CLOUDINARY_API_SECRET;
+    const homeworkPrefix = `${CloudinarySignedUploadAdapter.HOMEWORK_FOLDER}/`;
+    const questionPrefix = `${CloudinarySignedUploadAdapter.QUESTION_FOLDER}/`;
 
     // Trigger Cloudinary Admin API deletion of resources by prefix 'spider-math-homework/'
-    try {
-      const authHeader = 'Basic ' + Buffer.from(`${apiKey}:${apiSecret}`).toString('base64');
-      const requestOptions = {
-        hostname: 'api.cloudinary.com',
-        path: `/v1_1/${cloudName}/resources/image/upload?prefix=spider-math-homework/`,
-        method: 'DELETE',
-        headers: {
-          Authorization: authHeader
-        }
-      };
-
-      await new Promise<void>((resolve) => {
-        const req = https.request(requestOptions, (res) => {
-          res.on('data', () => {});
-          res.on('end', () => resolve());
-        });
-        req.on('error', () => resolve()); // Resilient to network/mock environments
-        req.end();
-      });
-    } catch {
-      // Graceful fallback for offline / mock testing
-    }
+    await CloudinarySignedUploadAdapter.purgeFolderPrefix(homeworkPrefix);
 
     return {
       success: true,
-      folderPurged: 'spider-math-homework/',
-      permanentFolderPreserved: 'spider-math-questions/',
+      folderPurged: homeworkPrefix,
+      permanentFolderPreserved: questionPrefix,
       message:
         'Successfully purged ephemeral student homework photos. Permanent teacher question images and student grade history remain fully intact.',
       purgedAt: new Date()

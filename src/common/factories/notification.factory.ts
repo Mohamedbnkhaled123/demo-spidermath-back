@@ -35,30 +35,6 @@ export class NotificationFactory {
   }
 
   /**
-   * Generates notification for Super Admin when submissions batch accumulates.
-   */
-  static createAdminBatchedSubmissionsAlert(params: {
-    adminId: Types.ObjectId;
-    assessmentId: Types.ObjectId;
-    assessmentTitleAr: string;
-    assessmentTitleEn: string;
-    batchCount: number;
-  }): Omit<INotification, 'created_at'> {
-    return {
-      recipient_id: params.adminId,
-      recipient_role: ROLES.SUPER_ADMIN,
-      alert_category: 'ADMIN_BATCHED_SUBMISSIONS',
-      title_ar: `دفعة تسليمات جديدة (${params.batchCount} طلاب)`,
-      title_en: `New Submissions Batch (${params.batchCount} Students)`,
-      body_ar: `قام ${params.batchCount} طلاب بتسليم "${params.assessmentTitleAr}" بانتظار المراجعة والتصحيح.`,
-      body_en: `${params.batchCount} students submitted "${params.assessmentTitleEn}" awaiting grading review.`,
-      action_url: `/admin/grading-studio/${params.assessmentId.toString()}`,
-      batch_counter: params.batchCount,
-      is_read: false
-    };
-  }
-
-  /**
    * Generates notification for Student/Parent when homework is graded by Eng. Heba Abdel-Wahab.
    */
   static createHomeworkGradedAlert(params: {

@@ -44,6 +44,33 @@ export class PresenceTrackerService {
   }
 
   /**
+   * Resolves live presence combining RAM heartbeat cache with persisted DB `last_seen_at`
+   * using the 3-minute online activity window and 60-second clock skew tolerance.
+   */
+  static resolvePresenceWithLastSeen(
+    studentId: string,
+    persistedLastSeenAt?: Date | string | null,
+    nowMs = Date.now()
+  ): IPresenceStatusResponse {
+    const rawPresence = this.getPresence(studentId);
+    const lastSeenAtRaw = rawPresence.lastHeartbeatAt || persistedLastSeenAt || null;
+    const lastSeenAt = lastSeenAtRaw ? new Date(lastSeenAtRaw) : null;
+    const diff = lastSeenAt ? nowMs - lastSeenAt.getTime() : Infinity;
+    const isOnline =
+      rawPresence.isOnline || (!!lastSeenAt && diff >= -60 * 1000 && diff < 3 * 60 * 1000);
+
+    return {
+      ...rawPresence,
+      isOnline,
+      activityType:
+        isOnline && rawPresence.activityType === 'OFFLINE'
+          ? 'IDLE'
+          : rawPresence.activityType,
+      lastSeenAt: lastSeenAtRaw ? (lastSeenAtRaw as Date) : null
+    };
+  }
+
+  /**
    * Records student heartbeat in memory (45-second sliding TTL).
    */
   static recordHeartbeat(state: IStudentPresenceState): void {

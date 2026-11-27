@@ -1,4 +1,4 @@
-export const SUPPORTED_COUNTRIES = ['EG', 'SA', 'AE', 'KW', 'QA', 'OTHER'] as const;
+const SUPPORTED_COUNTRIES = ['EG', 'SA', 'AE', 'KW', 'QA', 'OTHER'] as const;
 export type SupportedCountry = (typeof SUPPORTED_COUNTRIES)[number];
 
 export interface PhoneValidationResult {

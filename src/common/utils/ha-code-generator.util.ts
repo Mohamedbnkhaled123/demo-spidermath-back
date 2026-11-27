@@ -3,7 +3,7 @@ import { UserModel } from '../../models/user.model';
 import { AppError } from './app-error.util';
 import { ERROR_CODES } from '../constants/error-codes.constant';
 
-export const STUDENT_CODE_REGEX = /^HA\d+$/;
+const STUDENT_CODE_REGEX = /^HA\d+$/;
 
 /**
  * Generates an atomic, sequential student identifier starting at HA1001 (HA1001, HA1002, etc.)
