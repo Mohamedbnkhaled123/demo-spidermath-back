@@ -57,8 +57,6 @@ export const CMS_BILINGUAL_FIELD_SPECS: readonly ICmsBilingualFieldSpec[] = [
   { snake: 'curriculum_subtitle_en', camel: 'curriculumSubtitleEn', mode: 'optional' },
   { snake: 'placement_ribbon_ar', camel: 'placementRibbonAr', mode: 'optional' },
   { snake: 'placement_ribbon_en', camel: 'placementRibbonEn', mode: 'optional' },
-  { snake: 'placement_badge_ar', camel: 'placementBadgeAr', mode: 'optional' },
-  { snake: 'placement_badge_en', camel: 'placementBadgeEn', mode: 'optional' },
   { snake: 'placement_headline_ar', camel: 'placementHeadlineAr', mode: 'truthy' },
   { snake: 'placement_headline_en', camel: 'placementHeadlineEn', mode: 'truthy' },
   { snake: 'placement_subtitle_ar', camel: 'placementSubtitleAr', mode: 'truthy' },

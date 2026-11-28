@@ -151,8 +151,6 @@ export interface ICmsConfig {
   // Placement Test Section
   placement_ribbon_ar?: string;
   placement_ribbon_en?: string;
-  placement_badge_ar?: string;
-  placement_badge_en?: string;
   placement_headline_ar?: string;
   placement_headline_en?: string;
   placement_subtitle_ar?: string;

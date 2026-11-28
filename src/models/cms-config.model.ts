@@ -77,8 +77,6 @@ const CmsConfigSchema = new Schema<ICmsConfigDocument>(
     curriculum_subtitle_en: textField(CMS_BILINGUAL_DEFAULTS.curriculum_subtitle_en),
     placement_ribbon_ar: textField(CMS_BILINGUAL_DEFAULTS.placement_ribbon_ar),
     placement_ribbon_en: textField(CMS_BILINGUAL_DEFAULTS.placement_ribbon_en),
-    placement_badge_ar: textField(CMS_BILINGUAL_DEFAULTS.placement_badge_ar),
-    placement_badge_en: textField(CMS_BILINGUAL_DEFAULTS.placement_badge_en),
     placement_headline_ar: textField(CMS_BILINGUAL_DEFAULTS.placement_headline_ar),
     placement_headline_en: textField(CMS_BILINGUAL_DEFAULTS.placement_headline_en),
     placement_subtitle_ar: textField(CMS_BILINGUAL_DEFAULTS.placement_subtitle_ar),

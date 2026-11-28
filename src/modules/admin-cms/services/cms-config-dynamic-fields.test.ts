@@ -42,8 +42,6 @@ async function runTests(): Promise<void> {
       aboutHeadlineEn: 'Custom\nInteractive\nHeading',
       placementRibbonAr: 'جديد ومجاني',
       placementRibbonEn: 'New & Free',
-      placementBadgeAr: 'شارة مخصصة',
-      placementBadgeEn: 'Custom Placement Badge',
       placementHeadlineAr: 'اختبر مستواك المخصص الآن',
       placementHeadlineEn: 'Test Custom Level Now',
       placementSubtitleAr: 'وصف مخصص لقسم تحديد المستوى',
@@ -110,7 +108,6 @@ async function runTests(): Promise<void> {
       hero_badge_ar: '',
       hero_cta_secondary_ar: '',
       placement_ribbon_ar: '',
-      placement_badge_ar: '',
       placement_feature_1_ar: '',
       placement_feature_2_ar: 'ميزة متاحة فقط',
       placement_feature_3_ar: '',
@@ -129,7 +126,6 @@ async function runTests(): Promise<void> {
     assert.equal(landing.heroBadgeAr, '', 'Explicit empty heroBadgeAr must remain empty');
     assert.equal(landing.heroCtaSecondaryAr, '', 'Explicit empty heroCtaSecondaryAr must remain empty');
     assert.equal(landing.placementRibbonAr, '', 'Explicit empty placementRibbonAr must remain empty');
-    assert.equal(landing.placementBadgeAr, '', 'Explicit empty placementBadgeAr must remain empty');
     assert.equal(landing.placementFeature1Ar, '', 'Explicit empty placementFeature1Ar must remain empty');
     assert.equal(landing.placementFeature2Ar, 'ميزة متاحة فقط');
     assert.equal(landing.placementFeature3Ar, '', 'Explicit empty placementFeature3Ar must remain empty');

@@ -166,8 +166,6 @@ export const CMS_BILINGUAL_DEFAULTS = {
   curriculum_subtitle_en: 'Comprehensive educational tracks designed with high engineering standards',
   placement_ribbon_ar: 'مجاني',
   placement_ribbon_en: 'Free',
-  placement_badge_ar: 'اختبار تحديد المستوى وتشخيص المهارات الرياضية',
-  placement_badge_en: 'Free Placement & Diagnostic Assessment',
   placement_headline_ar: 'ابدأ اختبار تحديد المستوى واكتشف نقاط قوتك وضعفك',
   placement_headline_en: 'Assess Your Skills & Discover Your Strengths',
   placement_subtitle_ar: 'تقييم تشخيصي تفاعلي ذكي يقيس مهاراتك التأسيسية وحل المسائل التحليلية لتحديد خطتك الأكاديمية بدقة وبإشراف مباشر من المهندسة هبة عبدالوهاب.',
