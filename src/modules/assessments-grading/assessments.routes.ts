@@ -187,6 +187,13 @@ adminSubmissionsRouter.post(
   gradingController.approveSubmission
 );
 
+adminSubmissionsRouter.patch(
+  '/:id/final-score',
+  authenticateJwt,
+  authorizeRoles(ROLES.SUPER_ADMIN),
+  gradingController.updateFinalScore
+);
+
 adminSubmissionsRouter.post(
   '/bulk-delete',
   authenticateJwt,

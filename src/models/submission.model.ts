@@ -77,6 +77,7 @@ export interface ISubmission {
   mcq_auto_score: number;
   essay_manual_score: number;
   final_total_score: number;
+  is_final_score_overridden?: boolean;
   teacher_feedback_notes?: string;
 
   custom_mistake_cases: ICustomMistakeCase[];
@@ -271,6 +272,10 @@ const SubmissionSchema = new Schema<ISubmissionDocument>(
     final_total_score: {
       type: Number,
       default: 0
+    },
+    is_final_score_overridden: {
+      type: Boolean,
+      default: false
     },
     teacher_feedback_notes: {
       type: String,

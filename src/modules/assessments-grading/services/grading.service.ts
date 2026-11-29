@@ -46,6 +46,7 @@ export class GradingService {
   ): Promise<ISubmissionDocument> {
     const prepared = await this.loadAndPrepareSubmissionForGrading(submissionId);
     const { submission, assessment, student } = prepared;
+    const wasAlreadyPublished = submission.result_visibility === 'PUBLISHED_TO_STUDENT_AND_PARENT';
 
     // Sanitize custom mistake cases: strictly text note + unprotected YouTube solution URL
     const sanitizedMistakes = dto.custom_mistake_cases.map((c) => ({
@@ -63,36 +64,33 @@ export class GradingService {
       dto
     );
 
+    const hasEssayAnswers = Boolean(dto.essay_answers && dto.essay_answers.length > 0);
     submission.mcq_auto_score = totalAutoScore;
     submission.essay_manual_score = essayScore;
-    submission.final_total_score = finalTotalScore;
+    if (!(dto.preserve_final_score && submission.is_final_score_overridden)) {
+      submission.final_total_score = finalTotalScore;
+      if (hasEssayAnswers) {
+        submission.is_final_score_overridden = false;
+      }
+    }
     submission.teacher_feedback_notes = dto.teacher_feedback_notes;
     submission.custom_mistake_cases = sanitizedMistakes;
 
     this.applyLegacySubmissionGuards(submission, false);
 
-    const essayQuestions = (assessment!.questions || []).filter(
-      (q: any) => q.question_type === 'ESSAY_PHOTO'
-    );
-    const totalEssayCount = essayQuestions.length;
+    // Never auto-publish while grading essay questions — the teacher must explicitly approve/publish.
+    const shouldPublish =
+      dto.publish !== undefined ? dto.publish : !hasEssayAnswers;
+    const isTransitioningToPublished = shouldPublish && !wasAlreadyPublished;
 
-    let shouldPublish = false;
-    if (dto.publish !== undefined) {
-      shouldPublish = dto.publish;
-    } else if (dto.essay_answers && dto.essay_answers.length > 0 && totalEssayCount > 0) {
-      shouldPublish = (submission.essay_answers || []).length >= totalEssayCount;
-    } else {
-      shouldPublish = true;
-    }
-
-    if (shouldPublish) {
+    if (isTransitioningToPublished) {
       submission.result_visibility = 'PUBLISHED_TO_STUDENT_AND_PARENT';
       submission.graded_at = new Date();
     }
 
     await submission.save({ validateModifiedOnly: true });
 
-    if (shouldPublish) {
+    if (isTransitioningToPublished) {
       const firstSolutionUrl =
         sanitizedMistakes.find((m) => m.youtube_solution_url)?.youtube_solution_url ?? null;
 
@@ -101,7 +99,7 @@ export class GradingService {
         submission,
         assessment: assessment!,
         student: student!,
-        finalTotalScore,
+        finalTotalScore: submission.final_total_score,
         youtubeSolutionUrl: firstSolutionUrl,
         swallowNotificationErrors: false
       });
@@ -136,15 +134,64 @@ export class GradingService {
     submission.graded_at = new Date();
     await submission.save({ validateModifiedOnly: true });
 
+    const firstSolutionUrl =
+      (submission.custom_mistake_cases || []).find((m) => m.youtube_solution_url)
+        ?.youtube_solution_url ?? null;
+
     await this.awardGradingXpAndNotify({
       mode: 'APPROVAL',
       submission,
       assessment: assessment!,
       student: student!,
       finalTotalScore,
-      youtubeSolutionUrl: null,
+      youtubeSolutionUrl: firstSolutionUrl,
       swallowNotificationErrors: true
     });
+
+    return submission;
+  }
+
+  /**
+   * Updates the final total score of an ALREADY PUBLISHED submission without sending duplicate notifications.
+   * PATCH /api/v1/admin/submissions/:id/final-score
+   */
+  async updatePublishedFinalScore(
+    _adminId: string,
+    submissionId: string,
+    finalScore: number
+  ): Promise<ISubmissionDocument> {
+    const prepared = await this.loadAndPrepareSubmissionForGrading(submissionId);
+    const { submission, assessment } = prepared;
+
+    if (submission.result_visibility !== 'PUBLISHED_TO_STUDENT_AND_PARENT') {
+      throw new AppError(
+        'لا يمكن تعديل الدرجة النهائية قبل اعتماد ونشر النتيجة.',
+        400,
+        ERROR_CODES.BAD_REQUEST_400
+      );
+    }
+
+    const questionsSum = (assessment!.questions || []).reduce(
+      (sum, q: any) => sum + (Number(q.points) || 0),
+      0
+    );
+    const maxScore =
+      Number(assessment!.total_points) > 0 ? Number(assessment!.total_points) : questionsSum;
+
+    if (!Number.isFinite(finalScore) || finalScore < 0 || (maxScore > 0 && finalScore > maxScore)) {
+      throw new AppError(
+        `الدرجة النهائية يجب أن تكون بين 0 و ${maxScore}.`,
+        400,
+        ERROR_CODES.BAD_REQUEST_400
+      );
+    }
+
+    const normalizedScore = Math.round(finalScore * 100) / 100;
+    this.applyLegacySubmissionGuards(submission, false);
+
+    submission.final_total_score = normalizedScore;
+    submission.is_final_score_overridden = true;
+    await submission.save({ validateModifiedOnly: true });
 
     return submission;
   }

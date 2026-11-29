@@ -461,20 +461,23 @@ export class AssessmentAdminCrudService {
       });
 
       const totalAutoScore = newMcqScore + newTextScore;
+      const shouldSyncComputedTotal =
+        !sub.is_final_score_overridden &&
+        sub.final_total_score !== totalAutoScore + sub.essay_manual_score;
 
-      if (
-        answersModified ||
-        sub.mcq_auto_score !== totalAutoScore ||
-        sub.final_total_score !== totalAutoScore + sub.essay_manual_score
-      ) {
+      if (answersModified || sub.mcq_auto_score !== totalAutoScore || shouldSyncComputedTotal) {
         const oldScore = sub.final_total_score;
-        const newTotalScore = totalAutoScore + sub.essay_manual_score;
+        const newTotalScore = sub.is_final_score_overridden
+          ? sub.final_total_score
+          : totalAutoScore + sub.essay_manual_score;
         const scoreDelta = newTotalScore - oldScore;
 
         sub.mcq_answers = updatedMcqAnswers;
         sub.text_answers = updatedTextAnswers;
         sub.mcq_auto_score = totalAutoScore;
-        sub.final_total_score = newTotalScore;
+        if (!sub.is_final_score_overridden) {
+          sub.final_total_score = newTotalScore;
+        }
         await sub.save();
 
         if (sub.result_visibility === 'PUBLISHED_TO_STUDENT_AND_PARENT' && scoreDelta !== 0) {

@@ -1,6 +1,9 @@
 import { Request, Response, NextFunction } from 'express';
 import { GradingService } from '../services/grading.service';
-import { gradeSubmissionDtoSchema } from '../dto/grade-submission.dto';
+import {
+  gradeSubmissionDtoSchema,
+  updateFinalScoreDtoSchema
+} from '../dto/grade-submission.dto';
 import {
   bulkDeleteSubmissionsDtoSchema,
   restoreSubmissionsDtoSchema
@@ -106,6 +109,28 @@ export class GradingController {
       const submission = await this.gradingService.approveSubmission(
         req.user!.sub,
         req.params.id as string
+      );
+
+      res.status(200).json({
+        success: true,
+        data: submission
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  /**
+   * Updates the final total score of an already-published submission
+   * PATCH /api/v1/admin/submissions/:id/final-score
+   */
+  updateFinalScore = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const dto = updateFinalScoreDtoSchema.parse(req.body);
+      const submission = await this.gradingService.updatePublishedFinalScore(
+        req.user!.sub,
+        req.params.id as string,
+        dto.final_total_score
       );
 
       res.status(200).json({
