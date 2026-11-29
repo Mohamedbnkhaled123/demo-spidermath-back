@@ -240,6 +240,13 @@ export class StudentPromotionService {
     if (user.role !== ROLES.STUDENT) {
       throw new AppError('Only student accounts can be archived or restored', 403, ERROR_CODES.FORBIDDEN_403);
     }
+    if (archived && user.student_code === 'HA1001') {
+      throw new AppError(
+        'لا يمكن أرشفة حساب الطالب التجريبي الرئيسي (HA1001).',
+        400,
+        ERROR_CODES.BAD_REQUEST_400
+      );
+    }
 
     const now = new Date();
     const updateSet = archived
@@ -284,6 +291,13 @@ export class StudentPromotionService {
     }
     if (user.role !== ROLES.STUDENT) {
       throw new AppError('Only student accounts can be permanently deleted via student lifecycle', 403, ERROR_CODES.FORBIDDEN_403);
+    }
+    if (user.student_code === 'HA1001') {
+      throw new AppError(
+        'لا يمكن حذف حساب الطالب التجريبي الرئيسي (HA1001).',
+        400,
+        ERROR_CODES.BAD_REQUEST_400
+      );
     }
 
     const userObjectId = user._id as Types.ObjectId;

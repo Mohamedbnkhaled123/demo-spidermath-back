@@ -5,13 +5,12 @@ import { authenticateJwt, optionalAuthenticateJwt } from '../../middlewares/auth
 import { deviceLockGuard } from '../../middlewares/device-lock.middleware';
 import { requireRoles } from '../../middlewares/role.middleware';
 import { ROLES } from '../../common/constants/roles.constant';
-import { googleLoginDtoSchema } from './dto/google-login.dto';
 import { completeProfileDtoSchema } from './dto/complete-profile.dto';
 import {
   parentActivateLoginDtoSchema,
   parentLinkChildDtoSchema
 } from './dto/parent-auth.dto';
-import { directRegisterStudentDtoSchema } from './dto/direct-register.dto';
+import { demoLoginDtoSchema } from './services/demo-auth.service';
 import { updateProfileDtoSchema } from './dto/update-profile.dto';
 import { deviceDecisionDtoSchema } from './dto/device-decision.dto';
 import { promoteStudentsDtoSchema, archiveStudentDtoSchema } from './dto/promote-students.dto';
@@ -34,24 +33,42 @@ export const adminDeviceRouter = Router();
 // =============================================================================
 
 /**
- * POST /api/v1/auth/google-login
- * Public endpoint: verifies Google ID Token, handles 1st device auto-approval vs 2nd device approval request.
+ * POST /api/v1/auth/demo-login
+ * Public passwordless Demo login for STUDENT (HA1001 Sec 1), PARENT, and SUPER_ADMIN.
  */
 authRouter.post(
-  '/google-login',
-  validateBody(googleLoginDtoSchema),
-  authController.googleLogin
+  '/demo-login',
+  validateBody(demoLoginDtoSchema),
+  authController.demoLogin
 );
 
 /**
- * POST /api/v1/auth/register-student-direct
- * Direct registration endpoint: registers student without requiring Google.
+ * POST /api/v1/auth/google-login
+ * Disabled in Demo edition so the single demo student (HA1001) remains the only student in the dashboard.
  */
-authRouter.post(
-  '/register-student-direct',
-  validateBody(directRegisterStudentDtoSchema),
-  authController.registerStudentDirect
-);
+authRouter.post('/google-login', (_req, res) => {
+  res.status(403).json({
+    success: false,
+    error: {
+      code: 'DEMO_SINGLE_STUDENT_ONLY',
+      message: 'النسخة التجريبية تتيح الدخول الفوري بحساب الطالب التجريبي (HA1001) فقط بدون إنشاء حسابات إضافية.'
+    }
+  });
+});
+
+/**
+ * POST /api/v1/auth/register-student-direct
+ * Disabled in Demo edition so extra student accounts are not created.
+ */
+authRouter.post('/register-student-direct', (_req, res) => {
+  res.status(403).json({
+    success: false,
+    error: {
+      code: 'DEMO_SINGLE_STUDENT_ONLY',
+      message: 'النسخة التجريبية تتيح الدخول الفوري بحساب الطالب التجريبي (HA1001) فقط بدون إنشاء حسابات إضافية.'
+    }
+  });
+});
 
 /**
  * PATCH /api/v1/auth/profile

@@ -9,3 +9,4 @@ yarn-error.log*
 .vercel
 .DS_Store
 Thumbs.db
+graphify-out/

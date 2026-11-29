@@ -1,10 +1,28 @@
 import { Request, Response, NextFunction } from 'express';
 import { authService } from '../services/auth.service';
+import { demoAuthService } from '../services/demo-auth.service';
 import { studentPromotionService } from '../services/student-promotion.service';
 import { createSuccessResponse, createErrorResponse } from '../../../common/interfaces/api-response.interface';
 import { ERROR_CODES } from '../../../common/constants/error-codes.constant';
 
 export class AuthController {
+  /**
+   * POST /api/v1/auth/demo-login
+   * Passwordless 1-click Demo role login (STUDENT HA1001, PARENT, SUPER_ADMIN).
+   */
+  public async demoLogin(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const deviceUuid = req.body?.deviceUuid || req.header('X-Device-UUID') || undefined;
+      const result = await demoAuthService.demoLoginByRole(
+        { role: req.body.role, deviceUuid },
+        req.ip
+      );
+      res.status(200).json(createSuccessResponse(result));
+    } catch (error) {
+      next(error);
+    }
+  }
+
   /**
    * POST /api/v1/auth/google-login
    */

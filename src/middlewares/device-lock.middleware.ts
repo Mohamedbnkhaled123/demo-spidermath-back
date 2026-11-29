@@ -16,6 +16,13 @@ import { notificationDispatchService } from '../modules/gamification-alerts/serv
  */
 export async function deviceLockGuard(req: Request, _res: Response, next: NextFunction): Promise<void> {
   try {
+    // Demo Mode: bypass single-device lock so visitors on any device can freely test the demo student account.
+    if (process.env.DEMO_DISABLE_DEVICE_LOCK !== 'false') {
+      const headerUuid = req.header('X-Device-UUID')?.trim();
+      req.deviceUuid = headerUuid && headerUuid.length >= 16 ? headerUuid : 'demo-device-uuid-0000000000000001';
+      return next();
+    }
+
     // Super Admin and Parent roles bypass student device lock
     if (req.user && req.user.role !== ROLES.STUDENT) {
       return next();
