@@ -151,14 +151,21 @@ export function arePhoneNumbersIdentical(studentPhone: string, parentPhone: stri
 }
 
 /**
- * Generates normalized lookup variants for matching phone numbers stored in varying formats
- * (e.g. 010..., 2010..., +2010... for Egyptian mobile numbers).
+ * Strips formatting separators while keeping a leading '+' if present.
  */
-export function buildPhoneLookupVariants(rawPhone?: string | null): string[] {
+export function compactPhoneNumber(rawPhone?: string | null): string {
+  return typeof rawPhone === 'string' ? rawPhone.replace(/[\s\-\(\)\.]/g, '').trim() : '';
+}
+
+/**
+ * Generates normalized lookup variants for matching phone numbers stored in varying formats
+ * (e.g. 010..., 2010..., +2010... for Egyptian or Gulf mobile numbers).
+ */
+export function buildPhoneLookupVariants(rawPhone?: string | null, country?: string): string[] {
   const trimmed = typeof rawPhone === 'string' ? rawPhone.trim() : '';
   if (!trimmed) return [];
 
-  const compact = trimmed.replace(/[\s\-\(\)\.]/g, '');
+  const compact = compactPhoneNumber(trimmed);
   const digitsOnly = compact.replace(/[^\d]/g, '');
   const variants = new Set<string>([trimmed]);
   if (compact) variants.add(compact);
@@ -177,5 +184,68 @@ export function buildPhoneLookupVariants(rawPhone?: string | null): string[] {
     variants.add(`0020${core}`);
   }
 
+  const normalizedCountry = (country || '').toUpperCase();
+
+  // Saudi / UAE 9-digit mobile core (starts with 5)
+  const saMatch = compact.match(/^(?:\+966|00966|966)?0?(5\d{8})$/);
+  if (saMatch && saMatch[1] && (!normalizedCountry || normalizedCountry === 'SA' || normalizedCountry === 'OTHER')) {
+    const core = saMatch[1];
+    variants.add(`0${core}`);
+    variants.add(`966${core}`);
+    variants.add(`+966${core}`);
+    variants.add(`00966${core}`);
+  }
+
+  const aeMatch = compact.match(/^(?:\+971|00971|971)?0?(5[024568]\d{7})$/);
+  if (aeMatch && aeMatch[1] && (!normalizedCountry || normalizedCountry === 'AE' || normalizedCountry === 'OTHER')) {
+    const core = aeMatch[1];
+    variants.add(`0${core}`);
+    variants.add(`971${core}`);
+    variants.add(`+971${core}`);
+    variants.add(`00971${core}`);
+  }
+
+  const kwMatch = compact.match(/^(?:\+965|00965|965)?([569]\d{7})$/);
+  if (kwMatch && kwMatch[1] && (!normalizedCountry || normalizedCountry === 'KW' || normalizedCountry === 'OTHER')) {
+    const core = kwMatch[1];
+    variants.add(core);
+    variants.add(`965${core}`);
+    variants.add(`+965${core}`);
+    variants.add(`00965${core}`);
+  }
+
+  const qaMatch = compact.match(/^(?:\+974|00974|974)?([3567]\d{7})$/);
+  if (qaMatch && qaMatch[1] && (!normalizedCountry || normalizedCountry === 'QA' || normalizedCountry === 'OTHER')) {
+    const core = qaMatch[1];
+    variants.add(core);
+    variants.add(`974${core}`);
+    variants.add(`+974${core}`);
+    variants.add(`00974${core}`);
+  }
+
   return Array.from(variants);
+}
+
+/**
+ * Checks whether an existing student phone matches a target phone without cross-country 8-digit false collisions.
+ */
+export function isSameStudentPhoneNumber(
+  existingPhone: string,
+  existingCountry: string | undefined,
+  targetPhone: string,
+  targetCountry: string = 'EG'
+): boolean {
+  const c1 = (existingCountry || 'EG').toUpperCase();
+  const c2 = (targetCountry || 'EG').toUpperCase();
+  if (c1 === c2) {
+    return arePhoneNumbersIdentical(existingPhone, targetPhone, c2);
+  }
+  const hasIntlPrefix1 = /^(\+|00)/.test(compactPhoneNumber(existingPhone));
+  const hasIntlPrefix2 = /^(\+|00)/.test(compactPhoneNumber(targetPhone));
+  if (c1 === 'OTHER' || c2 === 'OTHER' || hasIntlPrefix1 || hasIntlPrefix2) {
+    return compactPhoneNumber(existingPhone).replace(/^(\+|00)/, '') ===
+      compactPhoneNumber(targetPhone).replace(/^(\+|00)/, '') ||
+      arePhoneNumbersIdentical(existingPhone, targetPhone, c1 !== 'OTHER' ? c1 : c2);
+  }
+  return false;
 }

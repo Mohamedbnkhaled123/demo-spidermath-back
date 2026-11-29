@@ -13,7 +13,9 @@ import { UpdateProfileDto } from '../dto/update-profile.dto';
 import {
   validatePhoneNumber,
   arePhoneNumbersIdentical,
-  buildPhoneLookupVariants
+  buildPhoneLookupVariants,
+  compactPhoneNumber,
+  isSameStudentPhoneNumber
 } from '../../../common/utils/phone-validator.util';
 import {
   getEffectiveCurriculumForRecord,
@@ -32,6 +34,44 @@ import {
 import { deviceSecurityService } from './device-security.service';
 
 export class StudentParentAuthService {
+  /**
+   * Ensures a student's phone number is unique across all student accounts before issuing an HA code or saving.
+   */
+  private async ensureStudentPhoneIsUnique(
+    rawPhone: string,
+    country: string = 'EG',
+    excludeUserId?: unknown
+  ): Promise<string> {
+    const cleanPhone = compactPhoneNumber(rawPhone) || rawPhone.trim();
+    const lookupVariants = buildPhoneLookupVariants(cleanPhone, country);
+
+    const candidates = await UserModel.find({
+      role: ROLES.STUDENT,
+      ...(excludeUserId ? { _id: { $ne: excludeUserId } } : {}),
+      phone: { $in: lookupVariants }
+    })
+      .select('_id phone country')
+      .lean();
+
+    const duplicate = Array.isArray(candidates)
+      ? candidates.find(
+          (candidate: any) =>
+            candidate?.phone &&
+            isSameStudentPhoneNumber(candidate.phone, candidate.country, cleanPhone, country)
+        )
+      : null;
+
+    if (duplicate) {
+      throw new AppError(
+        'رقم هاتف الطالب مسجل مسبقاً في المنصة. يرجى تسجيل الدخول بحسابك أو بكود الطالب بدلاً من إنشاء حساب جديد.',
+        409,
+        ERROR_CODES.PHONE_ALREADY_REGISTERED_409
+      );
+    }
+
+    return cleanPhone;
+  }
+
   private buildIncompleteProfileResponse(user: IUserDocument, deviceUuid: string, isNewUser: boolean) {
     const token = generateAuthToken({
       sub: user._id.toString(),
@@ -182,6 +222,9 @@ export class StudentParentAuthService {
       throw new AppError('Only student profiles can be completed with curriculum taxonomy', 400, ERROR_CODES.BAD_REQUEST_400);
     }
 
+    const effectiveCountry = dto.country || user.country || 'EG';
+    const normalizedPhone = await this.ensureStudentPhoneIsUnique(dto.phone, effectiveCountry, user._id);
+
     let studentCode = user.student_code;
     if (!studentCode) {
       studentCode = await generateStudentHaCode();
@@ -189,7 +232,7 @@ export class StudentParentAuthService {
     }
 
     user.full_name = dto.fullName.trim();
-    user.phone = dto.phone.trim();
+    user.phone = normalizedPhone;
     user.parent_phone = dto.parentPhone.trim();
     user.curriculum = getEffectiveCurriculumForRecord(dto.curriculum, dto.gradeLevel) as CurriculumType;
     user.grade_level = dto.gradeLevel;
@@ -224,6 +267,7 @@ export class StudentParentAuthService {
    * Registers a brand-new student directly via the platform form without requiring Google.
    */
   public async registerStudentDirect(dto: DirectRegisterStudentDto, ipAddress: string = '127.0.0.1') {
+    const normalizedPhone = await this.ensureStudentPhoneIsUnique(dto.phone, dto.country || 'EG');
     const studentCode = await generateStudentHaCode();
     const deviceUuid = dto.deviceUuid || 'device_' + Math.random().toString(36).substring(2, 10);
     const firstDevice = createApprovedDeviceEntry(
@@ -237,7 +281,7 @@ export class StudentParentAuthService {
       student_code: studentCode,
       full_name: dto.fullName.trim(),
       email: dto.email ? dto.email.trim().toLowerCase() : `${studentCode.toLowerCase()}@spidermath.edu`,
-      phone: dto.phone.trim(),
+      phone: normalizedPhone,
       parent_phone: dto.parentPhone.trim(),
       role: ROLES.STUDENT,
       curriculum: getEffectiveCurriculumForRecord(dto.curriculum, dto.gradeLevel) as CurriculumType,
@@ -283,10 +327,11 @@ export class StudentParentAuthService {
     if (!user) throw new AppError('لم يتم العثور على حساب الطالب', 404, ERROR_CODES.STUDENT_NOT_FOUND_404);
 
     const country = user.country || 'EG';
-    const newPhone = dto.phone ? dto.phone.trim() : user.phone;
+    let newPhone = user.phone;
     if (dto.phone) {
       const val = validatePhoneNumber(dto.phone, country);
       if (!val.isValid) throw new AppError(val.messageAr, 400, ERROR_CODES.BAD_REQUEST_400);
+      newPhone = await this.ensureStudentPhoneIsUnique(dto.phone, country, user._id);
     }
 
     const newParentPhone = dto.parentPhone ? dto.parentPhone.trim() : user.parent_phone;
@@ -300,7 +345,7 @@ export class StudentParentAuthService {
     }
 
     if (dto.fullName) user.full_name = dto.fullName.trim();
-    if (dto.phone) user.phone = dto.phone.trim();
+    if (dto.phone) user.phone = newPhone;
     if (dto.parentPhone) user.parent_phone = dto.parentPhone.trim();
     const avatar = dto.avatarUrl !== undefined ? dto.avatarUrl : (dto as any).avatar_url;
     if (avatar !== undefined) user.avatar_url = avatar;
